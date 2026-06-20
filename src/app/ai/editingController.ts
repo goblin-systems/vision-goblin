@@ -55,6 +55,8 @@ import {
   type AiMaskSessionResult,
 } from "./aiMaskSession";
 import { prepareMaskedRasterTarget } from "./maskedRasterTarget";
+import type { RelightSessionResult } from "./relight/types";
+import type { RelightWorkflowController } from "./relight/controller";
 
 type ToastVariant = "success" | "error" | "info";
 type EnhancementMode = "auto-enhance" | "denoise" | "style-transfer" | "restore";
@@ -63,12 +65,16 @@ export interface AiEditingControllerDeps {
   aiController: AiController;
   getActiveDocument: () => DocumentState | null;
   getActiveLayer: (doc: DocumentState) => Layer | null;
+  hasActiveTransform?: () => boolean;
+  commitActiveTransform?: () => void;
   renderCanvas: () => void;
   renderEditorState: () => void;
   showToast: (message: string, variant?: ToastVariant) => void;
   log: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
   saveDebugImage: (dataUrl: string, jobName: string, direction: "input" | "output", label: string) => void;
   startAiMaskSession?: (doc: DocumentState, config?: AiMaskSessionConfig) => Promise<AiMaskSessionResult | null>;
+  startRelightSession?: (doc: DocumentState) => Promise<RelightSessionResult | null>;
+  relightWorkflowController?: RelightWorkflowController;
   getPrimaryProviderIdForFamily?: (family: AiTask["family"]) => AiProviderId;
   getPreferredModelForFamily?: (family: AiTask["family"]) => string | undefined;
 }
@@ -97,6 +103,7 @@ export interface AiEditingController {
   moveObject(): Promise<void>;
   replaceRasterText(): Promise<void>;
   aiHealing(): Promise<void>;
+  relight(): Promise<void>;
 }
 
 interface AiTaskLogSummary {
@@ -132,6 +139,9 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
           ];
           if (task.options?.guideMode) {
             metadataParts.push(`guideMode=${task.options.guideMode}`);
+          }
+          if (task.options?.structuredContext?.mode) {
+            metadataParts.push(`context=${task.options.structuredContext.mode}`);
           }
           return {
             rawPrompt: task.prompt,
@@ -745,6 +755,32 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     );
     deps.renderEditorState();
     deps.showToast("Healing applied.", "success");
+  }
+
+  async function relight() {
+    if (deps.hasActiveTransform?.()) {
+      deps.commitActiveTransform?.();
+    }
+    const editable = getEditableRasterLayer();
+    if (!editable) {
+      return;
+    }
+    if (!deps.startRelightSession || !deps.relightWorkflowController) {
+      deps.showToast("AI Relight is unavailable in this build.", "error");
+      return;
+    }
+
+    const sessionResult = await deps.startRelightSession(editable.doc);
+    if (!sessionResult) {
+      return;
+    }
+
+    deps.log(`AI relight applying: lights=${sessionResult.lights.length}, inputScope=${sessionResult.inputScope}, prompt="${sessionResult.prompt}"`);
+    await deps.relightWorkflowController.apply({
+      doc: editable.doc,
+      layer: editable.layer,
+      session: sessionResult,
+    });
   }
 
   async function outpaintCanvas() {
@@ -1433,6 +1469,7 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     bindButton("ai-clone-object-btn", cloneObject);
     bindButton("ai-move-object-btn", moveObject);
     bindButton("ai-healing-btn", aiHealing);
+    bindButton("ai-relight-btn", relight);
   }
 
   return {
@@ -1459,5 +1496,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     moveObject,
     replaceRasterText,
     aiHealing,
+    relight,
   };
 }

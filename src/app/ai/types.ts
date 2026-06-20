@@ -4,9 +4,18 @@ export const AI_INPUT_SCOPES = ["selected-layers", "visible-content"] as const;
 
 export const AI_GUIDE_MODES = ["shadow-add", "shadow-remove", "reflection-add", "reflection-remove", "clone-object", "move-object", "inpaint", "remove-object", "replace-text", "heal", "denoise"] as const;
 
+export const AI_INPAINTING_CONTEXT_MODES = ["relight"] as const;
+
 export type AiInputScope = typeof AI_INPUT_SCOPES[number];
 
 export type AiGuideMode = typeof AI_GUIDE_MODES[number];
+
+export type AiInpaintingContextMode = typeof AI_INPAINTING_CONTEXT_MODES[number];
+
+export interface AiInpaintingStructuredContext {
+  mode: AiInpaintingContextMode;
+  payload: string;
+}
 
 export type AiTaskFamily = typeof AI_TASK_FAMILIES[number];
 
@@ -83,6 +92,7 @@ export interface AiInpaintingTask {
   options?: {
     mode?: "remove" | "replace";
     guideMode?: AiGuideMode;
+    structuredContext?: AiInpaintingStructuredContext;
   };
 }
 

@@ -8,14 +8,17 @@ vi.mock("@goblin-systems/goblin-design-system", () => ({
 }));
 
 import { makeNewDocument } from "../editor/actions/documentActions";
+import { createPathLayer } from "../editor/documents";
 import { addAdjustmentLayer } from "../editor/layers";
 import { createEffect } from "../editor/layerStyles";
-import type { DocumentState, LinearGradientFill, RadialGradientFill, ShapeLayer, SmartObjectLayer, TextFill, TextLayer } from "../editor/types";
+import { appendAnchorToPath, createEmptyPathData } from "../editor/pathEditor";
+import type { DocumentState, LinearGradientFill, PathLayer, RadialGradientFill, ShapeLayer, SmartObjectLayer, TextFill, TextLayer } from "../editor/types";
 import type { GradientEditorResult } from "./gradientToolController";
 import type { GradientConfig } from "../editor/gradient";
 import {
   applyAdjustmentInspectorState,
   applyEffectInputChanges,
+  applyPathInspectorState,
   applyShapeInspectorState,
   applySmartObjectInspectorState,
   applyTextInspectorState,
@@ -110,9 +113,35 @@ function createSmartObjectLayerFixture(): SmartObjectLayer {
   };
 }
 
+function createPathLayerFixture(): PathLayer {
+  let pathData = createEmptyPathData();
+  pathData = appendAnchorToPath(pathData, { x: 12, y: 14 }).pathData;
+  pathData = appendAnchorToPath(pathData, { x: 64, y: 18 }).pathData;
+  pathData = appendAnchorToPath(pathData, { x: 56, y: 58 }).pathData;
+  return createPathLayer("Path", pathData, {
+    fill: { color: "#4ade80" },
+    stroke: { color: "#f8fafc", width: 3, lineCap: "round", lineJoin: "round" },
+    textOnPath: {
+      text: "Hello path",
+      fontFamily: "Georgia",
+      fontSize: 28,
+      color: "#ffcc00",
+      alignment: "center",
+      subPathIndex: null,
+      reversePath: false,
+      flipBaseline: false,
+      baselineOffset: 0,
+      spacing: 2,
+      offset: 12,
+      trimStart: 0,
+      trimEnd: 0,
+    },
+  });
+}
+
 function setupInspectorDomFixture() {
   const container = document.createElement("div");
-  const textareaIds = ["text-value-input"];
+  const textareaIds = ["text-value-input", "path-text-input"];
   const buttonIds = [
     "effects-clear-btn",
     "effects-save-preset-btn",
@@ -123,6 +152,8 @@ function setupInspectorDomFixture() {
     "adj-mask-clear-btn",
     "so-rasterize-btn",
     "so-replace-btn",
+    "clipping-release-btn",
+    "clipping-remove-btn",
     "text-fill-edit-gradient-btn",
     "text-load-font-btn",
   ];
@@ -131,11 +162,27 @@ function setupInspectorDomFixture() {
     "text-alignment-select",
     "text-fill-type-select",
     "shape-kind-inspector-select",
+    "path-fill-rule-select",
+    "path-subpath-operation-select",
+    "path-stroke-line-cap-select",
+    "path-stroke-line-join-select",
+    "path-text-alignment-select",
     "effects-add-select",
     "effects-preset-select",
     "adj-gm-preset",
   ];
-  const checkboxIds = ["text-bold-input", "text-italic-input", "text-underline-input", "text-strikethrough-input", "adj-mask-edit-toggle"];
+  const checkboxIds = [
+    "text-bold-input",
+    "text-italic-input",
+    "text-underline-input",
+    "text-strikethrough-input",
+    "adj-mask-edit-toggle",
+    "path-fill-enabled-input",
+    "path-stroke-enabled-input",
+    "path-text-enabled-input",
+    "path-text-reverse-path-input",
+    "path-text-flip-baseline-input",
+  ];
   const inputIds = [
     "background-colour-input",
     "text-font-family-input",
@@ -153,6 +200,19 @@ function setupInspectorDomFixture() {
     "shape-stroke-input",
     "shape-stroke-width-input",
     "shape-corner-radius-input",
+    "path-fill-input",
+    "path-subpath-index-input",
+    "path-stroke-input",
+    "path-stroke-width-input",
+    "path-text-font-family-input",
+    "path-text-font-size-input",
+    "path-text-color-input",
+    "path-text-subpath-index-input",
+    "path-text-baseline-offset-input",
+    "path-text-offset-input",
+    "path-text-spacing-input",
+    "path-text-trim-start-input",
+    "path-text-trim-end-input",
     "save-preset-name-input",
     "adj-bc-brightness",
     "adj-bc-contrast",
@@ -185,8 +245,10 @@ function setupInspectorDomFixture() {
     "inspector-layer",
     "text-inspector",
     "shape-inspector",
+    "path-inspector",
     "adjustment-inspector",
     "smart-object-inspector",
+    "clipping-inspector",
     "effects-inspector",
     "effects-list",
     "save-preset-modal",
@@ -203,6 +265,7 @@ function setupInspectorDomFixture() {
     "text-font-family-options",
     "text-fill-color-field",
     "text-fill-gradient-fields",
+    "clipping-path-summary",
   ];
 
   for (const id of textareaIds) {
@@ -218,6 +281,29 @@ function setupInspectorDomFixture() {
   for (const id of selectIds) {
     const element = document.createElement("select");
     element.id = id;
+    if (id === "path-fill-rule-select") {
+      element.appendChild(new Option("Non-zero", "nonzero"));
+      element.appendChild(new Option("Even-odd", "evenodd"));
+    }
+    if (id === "path-subpath-operation-select") {
+      element.appendChild(new Option("Add", "add"));
+      element.appendChild(new Option("Subtract", "subtract"));
+    }
+    if (id === "path-stroke-line-cap-select") {
+      element.appendChild(new Option("Butt", "butt"));
+      element.appendChild(new Option("Round", "round"));
+      element.appendChild(new Option("Square", "square"));
+    }
+    if (id === "path-stroke-line-join-select") {
+      element.appendChild(new Option("Miter", "miter"));
+      element.appendChild(new Option("Round", "round"));
+      element.appendChild(new Option("Bevel", "bevel"));
+    }
+    if (id === "path-text-alignment-select") {
+      element.appendChild(new Option("Start", "start"));
+      element.appendChild(new Option("Center", "center"));
+      element.appendChild(new Option("End", "end"));
+    }
     container.appendChild(element);
   }
   for (const id of checkboxIds) {
@@ -250,6 +336,14 @@ function setupInspectorDomFixture() {
 function createTextDocumentFixture(): { doc: DocumentState; layer: TextLayer } {
   const doc = makeNewDocument("Doc", 64, 64, 100, "transparent");
   const layer = createTextLayerFixture();
+  doc.layers.push(layer);
+  doc.activeLayerId = layer.id;
+  return { doc, layer };
+}
+
+function createPathDocumentFixture(): { doc: DocumentState; layer: PathLayer } {
+  const doc = makeNewDocument("Doc", 64, 64, 100, "transparent");
+  const layer = createPathLayerFixture();
   doc.layers.push(layer);
   doc.activeLayerId = layer.id;
   return { doc, layer };
@@ -317,6 +411,62 @@ describe("inspectorController helpers", () => {
     expect(layer.shapeData.strokeColor).toBe("#111111");
     expect(layer.shapeData.strokeWidth).toBe(0);
     expect(layer.shapeData.cornerRadius).toBe(0);
+  });
+
+  it("applies path inspector state and preserves disabled fill or stroke", () => {
+    const layer = createPathLayerFixture();
+
+    applyPathInspectorState(layer, {
+      fillEnabled: false,
+      fillColor: "#123456",
+      fillRule: "evenodd",
+      activeSubPathIndex: 0,
+      activeSubPathOperation: "subtract",
+      strokeEnabled: true,
+      strokeColor: "#abcdef",
+      strokeWidth: -4,
+      strokeLineCap: "square",
+      strokeLineJoin: "bevel",
+      textEnabled: true,
+      text: "Arc words",
+      textFontFamily: "Futura",
+      textFontSize: 18,
+      textColor: "#334455",
+      textAlignment: "end",
+      textSubPathIndex: 2,
+      textReversePath: true,
+      textFlipBaseline: true,
+      textBaselineOffset: 9,
+      textOffset: 24,
+      textSpacing: 3,
+      textTrimStart: 5,
+      textTrimEnd: 7,
+    });
+
+    expect(layer.pathData.fill).toBeNull();
+    expect(layer.pathData.path.fillRule).toBe("evenodd");
+    expect(layer.pathData.path.subPaths[0]?.operation).toBe("subtract");
+    expect(layer.pathData.stroke).toEqual({
+      color: "#abcdef",
+      width: 0,
+      lineCap: "square",
+      lineJoin: "bevel",
+    });
+    expect(layer.pathData.textOnPath).toEqual({
+      text: "Arc words",
+      fontFamily: "Futura",
+      fontSize: 18,
+      color: "#334455",
+      alignment: "end",
+      subPathIndex: 2,
+      reversePath: true,
+      flipBaseline: true,
+      baselineOffset: 9,
+      offset: 24,
+      spacing: 3,
+      trimStart: 5,
+      trimEnd: 7,
+    });
   });
 
   it("applies adjustment inspector values for curves and gradient map", () => {
@@ -455,6 +605,202 @@ describe("inspectorController helpers", () => {
     controller.render(doc);
 
     expect((document.getElementById("text-font-family-input") as HTMLInputElement).value).toBe("Times New Roman");
+    dom.teardown();
+  });
+
+  it("renders path inspector controls for the selected path layer", () => {
+    const dom = setupInspectorDomFixture();
+    const { doc, layer } = createPathDocumentFixture();
+    layer.pathData.path.fillRule = "evenodd";
+    layer.pathData.stroke = { color: "#112233", width: 5, lineCap: "square", lineJoin: "bevel" };
+
+    const controller = createInspectorController({
+      getActiveDocument: () => doc,
+      getActiveLayer: () => layer,
+      getMaskEditTarget: () => null,
+      setMaskEditTarget: vi.fn(),
+      renderEditorState: vi.fn(),
+      showToast: vi.fn(),
+      log: vi.fn(),
+      openGradientEditorForText: vi.fn(),
+    });
+
+    controller.render(doc);
+
+    expect((document.getElementById("path-inspector") as HTMLDivElement).hidden).toBe(false);
+    expect((document.getElementById("path-fill-enabled-input") as HTMLInputElement).checked).toBe(true);
+    expect((document.getElementById("path-fill-rule-select") as HTMLSelectElement).value).toBe("evenodd");
+    expect((document.getElementById("path-subpath-index-input") as HTMLInputElement).value).toBe("0");
+    expect((document.getElementById("path-subpath-operation-select") as HTMLSelectElement).value).toBe("add");
+    expect((document.getElementById("path-stroke-enabled-input") as HTMLInputElement).checked).toBe(true);
+    expect((document.getElementById("path-stroke-width-input") as HTMLInputElement).value).toBe("5");
+    expect((document.getElementById("path-stroke-line-cap-select") as HTMLSelectElement).value).toBe("square");
+    expect((document.getElementById("path-stroke-line-join-select") as HTMLSelectElement).value).toBe("bevel");
+    expect((document.getElementById("path-text-enabled-input") as HTMLInputElement).checked).toBe(true);
+    expect((document.getElementById("path-text-input") as HTMLTextAreaElement).value).toBe("Hello path");
+    expect((document.getElementById("path-text-font-family-input") as HTMLInputElement).value).toBe("Georgia");
+    expect((document.getElementById("path-text-font-size-input") as HTMLInputElement).value).toBe("28");
+    expect((document.getElementById("path-text-color-input") as HTMLInputElement).value).toBe("#ffcc00");
+    expect((document.getElementById("path-text-alignment-select") as HTMLSelectElement).value).toBe("center");
+    expect((document.getElementById("path-text-subpath-index-input") as HTMLInputElement).value).toBe("");
+    expect((document.getElementById("path-text-baseline-offset-input") as HTMLInputElement).value).toBe("0");
+    expect((document.getElementById("path-text-reverse-path-input") as HTMLInputElement).checked).toBe(false);
+    expect((document.getElementById("path-text-flip-baseline-input") as HTMLInputElement).checked).toBe(false);
+    expect((document.getElementById("path-text-offset-input") as HTMLInputElement).value).toBe("12");
+    expect((document.getElementById("path-text-spacing-input") as HTMLInputElement).value).toBe("2");
+    expect((document.getElementById("path-text-trim-start-input") as HTMLInputElement).value).toBe("0");
+    expect((document.getElementById("path-text-trim-end-input") as HTMLInputElement).value).toBe("0");
+
+    dom.teardown();
+  });
+
+  it("renders clipping inspector state for layers with clipping paths", () => {
+    const dom = setupInspectorDomFixture();
+    const { doc, layer } = createPathDocumentFixture();
+    layer.clippingPath = layer.pathData.path;
+
+    const controller = createInspectorController({
+      getActiveDocument: () => doc,
+      getActiveLayer: () => layer,
+      getMaskEditTarget: () => null,
+      setMaskEditTarget: vi.fn(),
+      renderEditorState: vi.fn(),
+      showToast: vi.fn(),
+      log: vi.fn(),
+      openGradientEditorForText: vi.fn(),
+    });
+
+    controller.render(doc);
+
+    expect((document.getElementById("clipping-inspector") as HTMLDivElement).hidden).toBe(false);
+    expect((document.getElementById("clipping-path-summary") as HTMLDivElement).textContent).toBe("1 subpath");
+
+    dom.teardown();
+  });
+
+  it("invokes clipping inspector actions", () => {
+    const dom = setupInspectorDomFixture();
+    const { doc, layer } = createPathDocumentFixture();
+    layer.clippingPath = layer.pathData.path;
+    const releaseActiveLayerClippingPath = vi.fn();
+    const removeActiveLayerClippingPath = vi.fn();
+
+    const controller = createInspectorController({
+      getActiveDocument: () => doc,
+      getActiveLayer: () => layer,
+      getMaskEditTarget: () => null,
+      setMaskEditTarget: vi.fn(),
+      renderEditorState: vi.fn(),
+      releaseActiveLayerClippingPath,
+      removeActiveLayerClippingPath,
+      showToast: vi.fn(),
+      log: vi.fn(),
+      openGradientEditorForText: vi.fn(),
+    });
+
+    controller.bind();
+    controller.render(doc);
+    (document.getElementById("clipping-release-btn") as HTMLButtonElement).click();
+    (document.getElementById("clipping-remove-btn") as HTMLButtonElement).click();
+
+    expect(releaseActiveLayerClippingPath).toHaveBeenCalledTimes(1);
+    expect(removeActiveLayerClippingPath).toHaveBeenCalledTimes(1);
+
+    dom.teardown();
+  });
+
+  it("updates the selected path layer from inspector controls", () => {
+    const dom = setupInspectorDomFixture();
+    const { doc, layer } = createPathDocumentFixture();
+    const renderEditorState = vi.fn();
+
+    const controller = createInspectorController({
+      getActiveDocument: () => doc,
+      getActiveLayer: () => layer,
+      getMaskEditTarget: () => null,
+      setMaskEditTarget: vi.fn(),
+      renderEditorState,
+      showToast: vi.fn(),
+      log: vi.fn(),
+      openGradientEditorForText: vi.fn(),
+    });
+
+    controller.bind();
+    controller.render(doc);
+
+    const fillToggle = document.getElementById("path-fill-enabled-input") as HTMLInputElement;
+    fillToggle.checked = false;
+    fillToggle.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const strokeWidth = document.getElementById("path-stroke-width-input") as HTMLInputElement;
+    strokeWidth.value = "7";
+    strokeWidth.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const lineCap = document.getElementById("path-stroke-line-cap-select") as HTMLSelectElement;
+    lineCap.value = "square";
+    lineCap.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const lineJoin = document.getElementById("path-stroke-line-join-select") as HTMLSelectElement;
+    lineJoin.value = "bevel";
+    lineJoin.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const textToggle = document.getElementById("path-text-enabled-input") as HTMLInputElement;
+    textToggle.checked = true;
+    textToggle.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const textInput = document.getElementById("path-text-input") as HTMLTextAreaElement;
+    textInput.value = "Badge path";
+    textInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const textColor = document.getElementById("path-text-color-input") as HTMLInputElement;
+    textColor.value = "#123456";
+    textColor.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const subPathIndex = document.getElementById("path-text-subpath-index-input") as HTMLInputElement;
+    subPathIndex.value = "1";
+    subPathIndex.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const reversePath = document.getElementById("path-text-reverse-path-input") as HTMLInputElement;
+    reversePath.checked = true;
+    reversePath.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const flipBaseline = document.getElementById("path-text-flip-baseline-input") as HTMLInputElement;
+    flipBaseline.checked = true;
+    flipBaseline.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const baselineOffset = document.getElementById("path-text-baseline-offset-input") as HTMLInputElement;
+    baselineOffset.value = "6";
+    baselineOffset.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const trimStart = document.getElementById("path-text-trim-start-input") as HTMLInputElement;
+    trimStart.value = "4";
+    trimStart.dispatchEvent(new Event("input", { bubbles: true }));
+
+    const trimEnd = document.getElementById("path-text-trim-end-input") as HTMLInputElement;
+    trimEnd.value = "8";
+    trimEnd.dispatchEvent(new Event("input", { bubbles: true }));
+
+    expect(layer.pathData.fill).toBeNull();
+    expect(layer.pathData.stroke).toEqual({
+      color: "#f8fafc",
+      width: 7,
+      lineCap: "square",
+      lineJoin: "bevel",
+    });
+    expect(layer.pathData.textOnPath).toMatchObject({
+      text: "Badge path",
+      color: "#123456",
+      subPathIndex: 1,
+      reversePath: true,
+      flipBaseline: true,
+      baselineOffset: 6,
+      trimStart: 4,
+      trimEnd: 8,
+    });
+    expect((document.getElementById("path-fill-input") as HTMLInputElement).disabled).toBe(true);
+    expect(doc.dirty).toBe(true);
+    expect(renderEditorState).toHaveBeenCalled();
+
     dom.teardown();
   });
 
@@ -855,7 +1201,7 @@ describe("inspectorController helpers", () => {
     addSelect.value = "drop-shadow";
     addSelect.dispatchEvent(new Event("change", { bubbles: true }));
 
-    expect(layer.effects).toHaveLength(1);
+    expect(layer.effects ?? []).toHaveLength(1);
     expect(doc.undoStack).toHaveLength(1);
     expect(doc.history[0]).toBe("Added Drop Shadow");
 
@@ -900,6 +1246,7 @@ describe("inspectorController helpers", () => {
     });
 
     controller.bind();
+    layer.effects = [createEffect("drop-shadow")];
     controller.render(doc);
 
     const presetSelect = document.getElementById("effects-preset-select") as HTMLSelectElement;

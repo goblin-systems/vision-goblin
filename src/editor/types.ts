@@ -1,4 +1,5 @@
 import type { ToolName } from "../settings";
+import type { PathData, PathFill, PathStroke, TextOnPathData } from "./path";
 
 export type ActiveTool = ToolName;
 
@@ -29,6 +30,7 @@ export interface LayerBase {
   name: string;
   canvas: HTMLCanvasElement;
   sourceCanvas?: HTMLCanvasElement;
+  clippingPath?: PathData | null;
   x: number;
   y: number;
   visible: boolean;
@@ -50,6 +52,7 @@ export interface AiProvenanceRecord {
   family: string;
   operation: string;
   prompt?: string;
+  metadata?: Record<string, string>;
   warnings: string[];
   createdAt: string;
 }
@@ -155,6 +158,18 @@ export interface ShapeLayer extends LayerBase {
   shapeData: ShapeLayerData;
 }
 
+export interface PathLayerData {
+  path: PathData;
+  fill: PathFill | null;
+  stroke: PathStroke | null;
+  textOnPath: TextOnPathData | null;
+}
+
+export interface PathLayer extends LayerBase {
+  type: "path";
+  pathData: PathLayerData;
+}
+
 // ---------------------------------------------------------------------------
 // Adjustment layer — non-destructive tonal/colour corrections
 // ---------------------------------------------------------------------------
@@ -203,7 +218,7 @@ export interface SmartObjectLayer extends LayerBase {
   smartObjectData: SmartObjectLayerData;
 }
 
-export type Layer = RasterLayer | TextLayer | ShapeLayer | AdjustmentLayer | SmartObjectLayer;
+export type Layer = RasterLayer | TextLayer | ShapeLayer | PathLayer | AdjustmentLayer | SmartObjectLayer;
 
 // ---------------------------------------------------------------------------
 // Layer effects / layer styles
@@ -380,7 +395,7 @@ export interface SerializedTextLayerData {
 }
 
 export interface SerializedLayer {
-  type?: "raster" | "text" | "shape" | "adjustment" | "smart-object";
+  type?: "raster" | "text" | "shape" | "path" | "adjustment" | "smart-object";
   id: string;
   name: string;
   x: number;
@@ -395,6 +410,8 @@ export interface SerializedLayer {
   effects?: LayerEffect[];
   textData?: SerializedTextLayerData;
   shapeData?: ShapeLayerData;
+  pathData?: PathLayerData;
+  clippingPath?: PathData | null;
   adjustmentData?: AdjustmentLayerData;
   smartObjectData?: {
     sourceDataUrl: string;
@@ -439,7 +456,7 @@ export interface CanvasBounds {
 }
 
 export interface PointerState {
-  mode: "none" | "move-layer" | "paint" | "pan" | "crop" | "marquee" | "pivot-drag" | "lasso" | "create-layer";
+  mode: "none" | "move-layer" | "paint" | "pan" | "crop" | "marquee" | "pivot-drag" | "lasso" | "create-layer" | "path-edit";
   lastDocX: number;
   lastDocY: number;
   startDocX: number;

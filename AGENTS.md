@@ -145,3 +145,13 @@ At the start of a coding session:
 - `README.md` is currently minimal; use `AGENTS.md`, the backlog indexes, and the codebase as the main operational references
 - Respect Goblin design system patterns already present in the UI
 - Keep new code readable, modular, and easy to evolve
+
+## Auto
+
+- AI Relight: keep mask overlays wired through the shared `maskOverlays` render path so painted relight masks remain visible on canvas.
+- AI Relight: current product behavior is direct apply with optional blank-mask full-target fallback, not preview-before-apply.
+- AI tools touching raster content can appear not to apply if a transform draft preview is still active; commit active transforms before launching relight-style workflows.
+- Path rendering: if curved pen segments clip unexpectedly, check cubic bezier extrema math in path bounds before changing canvas padding.
+- Vector layer quality: keep shape/path layers crisp by using view-aware high-resolution vector render sources at composite time rather than relying on 1x cached layer canvases.
+- Clipping paths: clipping must happen to the layer source before effects so outline/shadow/glow follow the clipped silhouette.
+- Top nav command availability is currently mirrored in `workspaceShellController` and `registerEditorCommands`; when adding discoverable commands, update both to avoid palette/nav drift.

@@ -148,6 +148,24 @@ export interface CanvasWorkspaceControllerDeps {
     outlineColor: string;
     active: boolean;
   }>;
+  getRelightOverlay?: () => {
+    lights: Array<{
+      id: string;
+      x: number;
+      y: number;
+      color: string;
+      intensity: number;
+      direction: { x: number; y: number } | null;
+      selected: boolean;
+    }>;
+    activeHandle: "position" | "direction" | null;
+  } | null;
+  getPathOverlay?: () => {
+    layer: import("../editor/types").PathLayer;
+    selectedPoint: import("../editor/pathEditor").PathPointRef | null;
+    hoveredHit: import("../editor/pathEditor").PathEditorHit | null;
+    openPath: boolean;
+  } | null;
   renderShellState: () => void;
   renderEditorState: () => void;
   updateMarqueeModeFromModifiers: (ctrlKey: boolean, shiftKey: boolean, altKey: boolean) => void;
@@ -175,6 +193,7 @@ export function createCanvasWorkspaceController(deps: CanvasWorkspaceControllerD
   let scheduledCanvasRender = 0;
   let lastRenderDiagnosticSignature = "";
   let paintCursorPosition: { clientX: number; clientY: number } | null = null;
+  let customCursorOverride: string | null = null;
   const paintCursor = document.createElement("div");
   paintCursor.className = "paint-cursor-ring";
   paintCursor.setAttribute("aria-hidden", "true");
@@ -242,6 +261,33 @@ export function createCanvasWorkspaceController(deps: CanvasWorkspaceControllerD
   function updatePaintCursorPosition(clientX: number, clientY: number) {
     paintCursorPosition = { clientX, clientY };
     syncPaintCursor();
+    const doc = deps.getActiveDocument();
+    const relightOverlay = deps.getRelightOverlay?.();
+    if (!doc || !relightOverlay) {
+      if (customCursorOverride) {
+        deps.editorCanvas.style.cursor = "";
+        customCursorOverride = null;
+      }
+      return;
+    }
+    const rect = deps.editorCanvas.getBoundingClientRect();
+    const bounds = getCanvasBoundsForDoc(doc);
+    const docX = (clientX - rect.left - bounds.originX) / bounds.scale;
+    const docY = (clientY - rect.top - bounds.originY) / bounds.scale;
+    const cursor = relightOverlay.lights.length > 0
+      ? relightOverlay.activeHandle
+        ? relightOverlay.activeHandle === "direction" ? "crosshair" : "grabbing"
+        : null
+      : null;
+    if (cursor) {
+      deps.editorCanvas.style.cursor = cursor;
+      customCursorOverride = cursor;
+      return;
+    }
+    if (customCursorOverride) {
+      deps.editorCanvas.style.cursor = "";
+      customCursorOverride = null;
+    }
   }
 
   function renderCanvas() {
@@ -314,6 +360,8 @@ export function createCanvasWorkspaceController(deps: CanvasWorkspaceControllerD
       gridSize: deps.getSettings().gridSize,
       quickMaskOverlay: deps.getQuickMaskOverlay(),
       maskOverlays: deps.getMaskOverlays?.() ?? [],
+      relightOverlay: deps.getRelightOverlay?.() ?? null,
+      pathOverlay: deps.getPathOverlay?.() ?? null,
       degradedRendering,
     });
     syncPaintCursor();

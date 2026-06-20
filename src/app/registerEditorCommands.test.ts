@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildEditorCommands, type RegisterEditorCommandsDeps } from "./registerEditorCommands";
 import { getDefaultSettings } from "../settings";
 import { makeNewDocument } from "../editor/actions/documentActions";
+import { createPathAnchor, createPathData, createPoint, createSubPath } from "../editor/path";
 
 function createDeps(overrides: Partial<RegisterEditorCommandsDeps> = {}): RegisterEditorCommandsDeps {
   const settings = getDefaultSettings();
@@ -48,6 +49,14 @@ function createDeps(overrides: Partial<RegisterEditorCommandsDeps> = {}): Regist
     openWarpModal: overrides.openWarpModal ?? vi.fn(),
     openLiquifyModal: overrides.openLiquifyModal ?? vi.fn(),
     handleAddAdjustmentLayer: overrides.handleAddAdjustmentLayer ?? vi.fn(),
+    handleConvertShapeToPath: overrides.handleConvertShapeToPath ?? vi.fn(),
+    handleConvertPathToSelection: overrides.handleConvertPathToSelection ?? vi.fn(),
+    handleConvertSelectionToPath: overrides.handleConvertSelectionToPath ?? vi.fn(),
+    handleApplyClippingPath: overrides.handleApplyClippingPath ?? vi.fn(),
+    handleReleaseClippingPath: overrides.handleReleaseClippingPath ?? vi.fn(),
+    handleRemoveClippingPath: overrides.handleRemoveClippingPath ?? vi.fn(),
+    handleReleaseCompoundPath: overrides.handleReleaseCompoundPath ?? vi.fn(),
+    handleSetPathSubPathOperation: overrides.handleSetPathSubPathOperation ?? vi.fn(),
     handleConvertToSmartObject: overrides.handleConvertToSmartObject ?? vi.fn(),
     handleRasterizeLayer: overrides.handleRasterizeLayer ?? vi.fn(),
     executeAlignment: overrides.executeAlignment ?? vi.fn(),
@@ -91,6 +100,7 @@ function createDeps(overrides: Partial<RegisterEditorCommandsDeps> = {}): Regist
     runAiMoveObject: overrides.runAiMoveObject ?? vi.fn(),
     runAiReplaceRasterText: overrides.runAiReplaceRasterText ?? vi.fn(),
     runAiHealing: overrides.runAiHealing ?? vi.fn(),
+    runAiRelight: overrides.runAiRelight ?? vi.fn(),
     setTheme: overrides.setTheme ?? vi.fn(),
   };
 }
@@ -114,6 +124,114 @@ describe("buildEditorCommands", () => {
     expect(convert?.enabled()).toBe(true);
     activeLayer.isBackground = true;
     expect(convert?.enabled()).toBe(false);
+  });
+
+  it("enables shape conversion only for active shape layers", () => {
+    const doc = makeNewDocument("Doc", 100, 80, 100, "transparent");
+    doc.layers.push({
+      id: "shape-1",
+      type: "shape",
+      name: "Shape",
+      canvas: document.createElement("canvas"),
+      x: 0,
+      y: 0,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      shapeData: {
+        kind: "rectangle",
+        width: 20,
+        height: 10,
+        rotationDeg: 0,
+        fillColor: "#ffffff",
+        strokeColor: "#000000",
+        strokeWidth: 1,
+        cornerRadius: 0,
+      },
+    });
+    doc.activeLayerId = "shape-1";
+
+    const commands = buildEditorCommands(createDeps({ getActiveDocument: () => doc }));
+    const convert = commands.find((command) => command.id === "convert-shape-to-path");
+
+    expect(convert?.enabled()).toBe(true);
+    doc.activeLayerId = doc.layers[1]!.id;
+    expect(convert?.enabled()).toBe(false);
+  });
+
+  it("enables path-selection interop commands for active path or selection state", () => {
+    const doc = makeNewDocument("Doc", 100, 80, 100, "transparent");
+    doc.layers.push({
+      id: "path-1",
+      type: "path",
+      name: "Path",
+      canvas: document.createElement("canvas"),
+      x: 0,
+      y: 0,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      effects: [],
+      pathData: {
+        path: createPathData([
+          createSubPath([
+            createPathAnchor(createPoint(0, 0)),
+            createPathAnchor(createPoint(10, 0)),
+            createPathAnchor(createPoint(10, 10)),
+          ], true),
+        ]),
+        fill: { color: "#fff" },
+        stroke: null,
+        textOnPath: null,
+      },
+    });
+    doc.activeLayerId = "path-1";
+    doc.selectionMask = document.createElement("canvas");
+    doc.selectionMask.width = 10;
+    doc.selectionMask.height = 10;
+    const commands = buildEditorCommands(createDeps({ getActiveDocument: () => doc }));
+
+    expect(commands.find((command) => command.id === "path-to-selection")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "selection-to-path")?.enabled()).toBe(true);
+  });
+
+  it("enables clipping path commands for valid selection and clipped layers", () => {
+    const doc = makeNewDocument("Doc", 100, 80, 100, "transparent");
+    const pathLayer = {
+      id: "path-1",
+      type: "path" as const,
+      name: "Path",
+      canvas: document.createElement("canvas"),
+      x: 0,
+      y: 0,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      effects: [],
+      pathData: {
+        path: createPathData([
+          createSubPath([
+            createPathAnchor(createPoint(0, 0)),
+            createPathAnchor(createPoint(10, 0)),
+            createPathAnchor(createPoint(10, 10)),
+          ], true),
+        ]),
+        fill: { color: "#fff" },
+        stroke: null,
+        textOnPath: null,
+      },
+    };
+    const targetLayer = doc.layers[1]!;
+    doc.layers.push(pathLayer);
+    doc.activeLayerId = targetLayer.id;
+    doc.selectedLayerIds = [targetLayer.id, pathLayer.id];
+
+    const commands = buildEditorCommands(createDeps({ getActiveDocument: () => doc }));
+
+    expect(commands.find((command) => command.id === "apply-clipping-path")?.enabled()).toBe(true);
+    targetLayer.clippingPath = createPathData();
+    expect(commands.find((command) => command.id === "release-clipping-path")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "remove-clipping-path")?.enabled()).toBe(true);
   });
 
   it("includes tool commands with shortcuts from settings", () => {
@@ -159,6 +277,15 @@ describe("buildEditorCommands", () => {
 
     expect(gradient?.shortcut).toBe("G");
     expect(gradient?.label).toBe("Gradient");
+  });
+
+  it("registers the pen tool command with its shortcut", () => {
+    const settings = getDefaultSettings();
+    const commands = buildEditorCommands(createDeps({ getSettings: () => settings }));
+    const pen = commands.find((command) => command.id === "tool-pen");
+
+    expect(pen?.shortcut).toBe("N");
+    expect(pen?.label).toBe("Pen");
   });
 
   it("registers AI window commands", () => {
@@ -275,6 +402,17 @@ describe("buildEditorCommands", () => {
     expect(runAiHealing).toHaveBeenCalledTimes(1);
   });
 
+  it("enables AI relight when a document exists and executes the controller action", () => {
+    const runAiRelight = vi.fn();
+    const commands = buildEditorCommands(createDeps({ runAiRelight }));
+    const command = commands.find((entry) => entry.id === "ai-relight");
+
+    expect(command?.enabled()).toBe(true);
+    command?.execute();
+
+    expect(runAiRelight).toHaveBeenCalledTimes(1);
+  });
+
   it("enables AI inpaint when a document exists without selection and executes the controller action", () => {
     const runAiInpaint = vi.fn();
     const doc = makeNewDocument("Doc", 100, 80, 100, "transparent");
@@ -310,7 +448,7 @@ describe("buildEditorCommands", () => {
   it("assigns ai category to all AI commands", () => {
     const commands = buildEditorCommands(createDeps());
     const aiCommands = commands.filter((c) => c.id.startsWith("ai-") || c.id.startsWith("open-ai-"));
-    expect(aiCommands.length).toBe(24);
+    expect(aiCommands.length).toBe(25);
     for (const cmd of aiCommands) {
       expect(cmd.category).toBe("ai");
     }

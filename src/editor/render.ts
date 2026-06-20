@@ -1,9 +1,98 @@
 import type { VisionSettings } from "../settings";
 import { getCanvasBounds } from "./geometry";
 import { traceMaskContours, traceMarqueeShape } from "./selection";
-import { getTextFillColor, type ActiveTool, type DocumentState, type EffectType, type Layer, type LayerEffect, type Rect, type TransformIntent } from "./types";
+import { getTextFillColor, type ActiveTool, type DocumentState, type EffectType, type Layer, type LayerEffect, type PathLayer, type Rect, type TransformIntent } from "./types";
 import { compositeDocumentOnto, createLayerThumb } from "./documents";
 import { EFFECT_META, getEffectMeta } from "./layerStyles";
+import type { PathEditorHit, PathPointRef } from "./pathEditor";
+
+function isSelectedPathPoint(selectedPoint: PathPointRef | null, subPathIndex: number, anchorIndex: number, kind: PathPointRef["kind"]) {
+  return !!selectedPoint
+    && selectedPoint.subPathIndex === subPathIndex
+    && selectedPoint.anchorIndex === anchorIndex
+    && selectedPoint.kind === kind;
+}
+
+function isHoveredPathHit(hit: PathEditorHit | null, subPathIndex: number, anchorIndex: number, kind: PathEditorHit["kind"]) {
+  return !!hit
+    && hit.kind === kind
+    && hit.subPathIndex === subPathIndex
+    && ("anchorIndex" in hit ? hit.anchorIndex === anchorIndex : true);
+}
+
+function drawPathEditorOverlay(
+  ctx: CanvasRenderingContext2D,
+  bounds: ReturnType<typeof getCanvasBounds>,
+  overlay: {
+    layer: PathLayer;
+    selectedPoint: PathPointRef | null;
+    hoveredHit: PathEditorHit | null;
+    openPath: boolean;
+  },
+) {
+  const { layer, selectedPoint, hoveredHit, openPath } = overlay;
+  ctx.save();
+  ctx.translate(bounds.originX, bounds.originY);
+  ctx.scale(bounds.scale, bounds.scale);
+  ctx.lineWidth = 1 / bounds.scale;
+  const anchorRadius = 4.5 / bounds.scale;
+  const handleHalf = 3 / bounds.scale;
+
+  for (const [subPathIndex, subPath] of layer.pathData.path.subPaths.entries()) {
+    for (const [anchorIndex, anchor] of subPath.anchors.entries()) {
+      if (anchor.inHandle) {
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,255,255,0.5)";
+        ctx.moveTo(anchor.position.x, anchor.position.y);
+        ctx.lineTo(anchor.inHandle.x, anchor.inHandle.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.fillStyle = isSelectedPathPoint(selectedPoint, subPathIndex, anchorIndex, "in-handle") ? "#facc15" : isHoveredPathHit(hoveredHit, subPathIndex, anchorIndex, "in-handle") ? "#ffffff" : "#7dd3fc";
+        ctx.strokeStyle = "rgba(10,14,26,0.95)";
+        ctx.rect(anchor.inHandle.x - handleHalf, anchor.inHandle.y - handleHalf, handleHalf * 2, handleHalf * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      if (anchor.outHandle) {
+        ctx.beginPath();
+        ctx.strokeStyle = "rgba(255,255,255,0.5)";
+        ctx.moveTo(anchor.position.x, anchor.position.y);
+        ctx.lineTo(anchor.outHandle.x, anchor.outHandle.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.fillStyle = isSelectedPathPoint(selectedPoint, subPathIndex, anchorIndex, "out-handle") ? "#facc15" : isHoveredPathHit(hoveredHit, subPathIndex, anchorIndex, "out-handle") ? "#ffffff" : "#7dd3fc";
+        ctx.strokeStyle = "rgba(10,14,26,0.95)";
+        ctx.rect(anchor.outHandle.x - handleHalf, anchor.outHandle.y - handleHalf, handleHalf * 2, handleHalf * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      const selected = isSelectedPathPoint(selectedPoint, subPathIndex, anchorIndex, "anchor");
+      const hovered = isHoveredPathHit(hoveredHit, subPathIndex, anchorIndex, "anchor");
+      ctx.fillStyle = selected ? "#facc15" : hovered ? "#ffffff" : (openPath && anchorIndex === 0 && !subPath.closed ? "#fb7185" : "#0f172a");
+      ctx.strokeStyle = openPath && anchorIndex === 0 && !subPath.closed ? "#fda4af" : "#ffffff";
+      ctx.lineWidth = selected ? 2 / bounds.scale : 1.5 / bounds.scale;
+      ctx.arc(anchor.position.x, anchor.position.y, anchorRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  if (hoveredHit?.kind === "segment") {
+    ctx.beginPath();
+    ctx.fillStyle = "#22c55e";
+    ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.lineWidth = 1.5 / bounds.scale;
+    ctx.arc(hoveredHit.point.x, hoveredHit.point.y, anchorRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
 
 export function renderCanvas(params: {
   editorCanvas: HTMLCanvasElement;
@@ -30,12 +119,30 @@ export function renderCanvas(params: {
     outlineColor: string;
     active: boolean;
   }>;
+  relightOverlay?: {
+    lights: Array<{
+      id: string;
+      x: number;
+      y: number;
+      color: string;
+      intensity: number;
+      direction: { x: number; y: number } | null;
+      selected: boolean;
+    }>;
+    activeHandle: "position" | "direction" | null;
+  } | null;
   degradedRendering?: {
     active: boolean;
     skipAdjustmentLayers: boolean;
     skipSelectionOverlays: boolean;
     skipQuickMaskOverlay: boolean;
     skipPixelGrid: boolean;
+  } | null;
+  pathOverlay?: {
+    layer: PathLayer;
+    selectedPoint: PathPointRef | null;
+    hoveredHit: PathEditorHit | null;
+    openPath: boolean;
   } | null;
 }) {
   const { editorCanvas, getEditorContext, doc, activeTool, activeLayer, marqueePreview, transformPreview } = params;
@@ -145,6 +252,56 @@ export function renderCanvas(params: {
       }
       ctx.restore();
     }
+  }
+
+  if (params.relightOverlay && params.relightOverlay.lights.length > 0 && !params.degradedRendering?.skipSelectionOverlays) {
+    ctx.save();
+    for (const light of params.relightOverlay.lights) {
+      const screenX = bounds.originX + light.x * bounds.scale;
+      const screenY = bounds.originY + light.y * bounds.scale;
+      const radius = Math.max(8, 10 + (light.intensity / 100) * 6);
+      const glow = ctx.createRadialGradient(screenX, screenY, 0, screenX, screenY, radius * 2.6);
+      glow.addColorStop(0, light.color);
+      glow.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = glow;
+      ctx.globalAlpha = 0.18;
+      ctx.beginPath();
+      ctx.arc(screenX, screenY, radius * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      ctx.beginPath();
+      ctx.fillStyle = light.color;
+      ctx.strokeStyle = light.selected ? "rgba(255,255,255,0.95)" : "rgba(7,11,21,0.95)";
+      ctx.lineWidth = light.selected ? 2 : 1.5;
+      ctx.arc(screenX, screenY, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (light.direction) {
+        const directionX = screenX + light.direction.x * 42 * bounds.scale;
+        const directionY = screenY + light.direction.y * 42 * bounds.scale;
+        ctx.beginPath();
+        ctx.strokeStyle = light.selected ? "rgba(255,255,255,0.9)" : "rgba(255,255,255,0.6)";
+        ctx.lineWidth = 1.5;
+        ctx.moveTo(screenX, screenY);
+        ctx.lineTo(directionX, directionY);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.fillStyle = params.relightOverlay.activeHandle === "direction" && light.selected ? "#ffffff" : light.color;
+        ctx.strokeStyle = "rgba(7,11,21,0.9)";
+        ctx.lineWidth = 1.5;
+        ctx.arc(directionX, directionY, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  if (params.pathOverlay && !params.degradedRendering?.skipSelectionOverlays) {
+    drawPathEditorOverlay(ctx, bounds, params.pathOverlay);
   }
 
   if (params.showGrid && params.gridSize && params.gridSize > 0) {
@@ -763,6 +920,7 @@ export function renderInspector(params: {
   inspectorLayer: HTMLElement;
   textInspector: HTMLElement;
   shapeInspector: HTMLElement;
+  pathInspector: HTMLElement;
   adjustmentInspector: HTMLElement;
   smartObjectInspector: HTMLElement;
   effectsInspector: HTMLElement;
@@ -787,6 +945,32 @@ export function renderInspector(params: {
   shapeStroke: HTMLInputElement;
   shapeStrokeWidth: HTMLInputElement;
   shapeCornerRadius: HTMLInputElement;
+  pathFillEnabled: HTMLInputElement;
+  pathFill: HTMLInputElement;
+  pathFillRule: HTMLSelectElement;
+  pathSubPathIndex: HTMLInputElement;
+  pathSubPathOperation: HTMLSelectElement;
+  pathStrokeEnabled: HTMLInputElement;
+  pathStroke: HTMLInputElement;
+  pathStrokeWidth: HTMLInputElement;
+  pathStrokeLineCap: HTMLSelectElement;
+  pathStrokeLineJoin: HTMLSelectElement;
+  pathTextEnabled: HTMLInputElement;
+  pathText: HTMLTextAreaElement;
+  pathTextFontFamily: HTMLInputElement;
+  pathTextFontSize: HTMLInputElement;
+  pathTextColor: HTMLInputElement;
+  pathTextAlignment: HTMLSelectElement;
+  pathTextSubPathIndex: HTMLInputElement;
+  pathTextReversePath: HTMLInputElement;
+  pathTextFlipBaseline: HTMLInputElement;
+  pathTextBaselineOffset: HTMLInputElement;
+  pathTextOffset: HTMLInputElement;
+  pathTextSpacing: HTMLInputElement;
+  pathTextTrimStart: HTMLInputElement;
+  pathTextTrimEnd: HTMLInputElement;
+  clippingInspector: HTMLElement;
+  clippingPathSummary: HTMLElement;
   /** Reserved for inspector-owned dynamic effect wiring. */
   onEffectChange: () => void;
   // Adjustment layer inspector fields
@@ -834,9 +1018,14 @@ export function renderInspector(params: {
   params.backgroundColourInput.value = backgroundLayer?.fillColor ?? "#ffffff";
   params.textInspector.toggleAttribute("hidden", activeLayer?.type !== "text");
   params.shapeInspector.toggleAttribute("hidden", activeLayer?.type !== "shape");
+  params.pathInspector.toggleAttribute("hidden", activeLayer?.type !== "path");
   params.adjustmentInspector.toggleAttribute("hidden", activeLayer?.type !== "adjustment");
   params.smartObjectInspector.toggleAttribute("hidden", activeLayer?.type !== "smart-object");
   params.effectsInspector.toggleAttribute("hidden", !activeLayer);
+  params.clippingInspector.toggleAttribute("hidden", !activeLayer || activeLayer.type === "adjustment");
+  params.clippingPathSummary.textContent = activeLayer?.clippingPath
+    ? `${activeLayer.clippingPath.subPaths.length} subpath${activeLayer.clippingPath.subPaths.length === 1 ? "" : "s"}`
+    : "None";
 
   if (activeLayer?.type === "text") {
     params.textValue.value = activeLayer.textData.text;
@@ -862,6 +1051,36 @@ export function renderInspector(params: {
     params.shapeStroke.value = activeLayer.shapeData.strokeColor ?? "#ffffff";
     params.shapeStrokeWidth.value = String(activeLayer.shapeData.strokeWidth);
     params.shapeCornerRadius.value = String(activeLayer.shapeData.cornerRadius);
+  }
+
+  if (activeLayer?.type === "path") {
+    params.pathFillEnabled.checked = !!activeLayer.pathData.fill;
+    params.pathFill.value = activeLayer.pathData.fill?.color ?? "#4ade80";
+    params.pathFillRule.value = activeLayer.pathData.path.fillRule;
+    const activeSubPathIndex = activeLayer.pathData.textOnPath?.subPathIndex ?? 0;
+    params.pathSubPathIndex.value = String(activeSubPathIndex);
+    params.pathSubPathOperation.value = activeLayer.pathData.path.subPaths[activeSubPathIndex]?.operation ?? "add";
+    params.pathStrokeEnabled.checked = !!activeLayer.pathData.stroke;
+    params.pathStroke.value = activeLayer.pathData.stroke?.color ?? "#f8fafc";
+    params.pathStrokeWidth.value = String(activeLayer.pathData.stroke?.width ?? 0);
+    params.pathStrokeLineCap.value = activeLayer.pathData.stroke?.lineCap ?? "round";
+    params.pathStrokeLineJoin.value = activeLayer.pathData.stroke?.lineJoin ?? "round";
+    params.pathTextEnabled.checked = !!activeLayer.pathData.textOnPath;
+    params.pathText.value = activeLayer.pathData.textOnPath?.text ?? "";
+    params.pathTextFontFamily.value = activeLayer.pathData.textOnPath?.fontFamily ?? "Georgia";
+    params.pathTextFontSize.value = String(activeLayer.pathData.textOnPath?.fontSize ?? 48);
+    params.pathTextColor.value = activeLayer.pathData.textOnPath?.color ?? "#f8fafc";
+    params.pathTextAlignment.value = activeLayer.pathData.textOnPath?.alignment ?? "start";
+    params.pathTextSubPathIndex.value = activeLayer.pathData.textOnPath?.subPathIndex != null
+      ? String(activeLayer.pathData.textOnPath.subPathIndex)
+      : "";
+    params.pathTextReversePath.checked = activeLayer.pathData.textOnPath?.reversePath ?? false;
+    params.pathTextFlipBaseline.checked = activeLayer.pathData.textOnPath?.flipBaseline ?? false;
+    params.pathTextBaselineOffset.value = String(activeLayer.pathData.textOnPath?.baselineOffset ?? 0);
+    params.pathTextOffset.value = String(activeLayer.pathData.textOnPath?.offset ?? 0);
+    params.pathTextSpacing.value = String(activeLayer.pathData.textOnPath?.spacing ?? 0);
+    params.pathTextTrimStart.value = String(activeLayer.pathData.textOnPath?.trimStart ?? 0);
+    params.pathTextTrimEnd.value = String(activeLayer.pathData.textOnPath?.trimEnd ?? 0);
   }
 
   // Smart object inspector

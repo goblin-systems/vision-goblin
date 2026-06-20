@@ -28,5 +28,5 @@
 - AI provider foundations: `backlog/done/epic-d006-ai-provider-foundations.md`
 - AI repair and generation baseline: `backlog/done/epic-d008-ai-repair-and-generation.md`
 - AI nav and modals: `backlog/done/epic-d011-ai-nav-and-modals.md`
-- Future — AI Relight (related but distinct): `backlog/index-future.md` (F4.3)
+- Related shipped workflow — AI Relight: `backlog/done/epic-d030-ai-relight.md` (legacy `F4.3`)
 - Done index: `backlog/index-done.md`

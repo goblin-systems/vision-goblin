@@ -9,6 +9,7 @@ import {
   RASTER_TEXT_CLEANUP_PROMPT,
   REMOVE_OBJECT_DEFAULT_PROMPT,
 } from "./editing";
+import { buildRelightPrompt } from "../relight/request";
 
 // ── buildGuideDrivenInpaintingPrompt ────────────────────────────────────
 
@@ -145,6 +146,18 @@ describe("AI_HEALING_PROMPT", () => {
     expect(AI_HEALING_PROMPT).toContain("Only edit the masked region");
     expect(AI_HEALING_PROMPT).toContain("keep everything outside it unchanged");
     expect(AI_HEALING_PROMPT).toContain("preserving the underlying material, texture, lighting, perspective, and scene structure");
+  });
+});
+
+describe("buildRelightPrompt", () => {
+  it("keeps relight edits constrained to lighting changes", () => {
+    const prompt = buildRelightPrompt({
+      prompt: "Make the face brighter with a cool rim light.",
+      lights: [{ id: "l1", x: 10, y: 10, color: "#ffffff", intensity: 65, direction: null }],
+    });
+    expect(prompt).toContain("Make the face brighter with a cool rim light.");
+    expect(prompt).toContain("Change only the perceived lighting inside the masked target region");
+    expect(prompt).toContain("Primary light intensity: 65%.");
   });
 });
 

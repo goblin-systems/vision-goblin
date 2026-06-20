@@ -12,6 +12,39 @@ type PixelCanvasElement = HTMLCanvasElement & {
   __setPixel?: (x: number, y: number, rgba: PixelRgba) => void;
 };
 
+type MockableCanvasContext = CanvasRenderingContext2D & {
+  __clearRectImpl?: (x: number, y: number, w: number, h: number) => void;
+  __fillRectImpl?: (x: number, y: number, w: number, h: number) => void;
+  __setTransformImpl?: () => void;
+  __getImageDataImpl?: (x: number, y: number, w: number, h: number) => ImageData;
+  __putImageDataImpl?: (imageData: ImageData, dx: number, dy: number) => void;
+  __drawImageImpl?: (source: CanvasImageSource, ...args: number[]) => void;
+};
+
+const clearRectMock = vi.fn(function (this: MockableCanvasContext, x: number, y: number, w: number, h: number) {
+  this.__clearRectImpl?.(x, y, w, h);
+});
+
+const fillRectMock = vi.fn(function (this: MockableCanvasContext, x: number, y: number, w: number, h: number) {
+  this.__fillRectImpl?.(x, y, w, h);
+});
+
+const setTransformMock = vi.fn(function (this: MockableCanvasContext) {
+  this.__setTransformImpl?.();
+});
+
+const getImageDataMock = vi.fn(function (this: MockableCanvasContext, x: number, y: number, w: number, h: number) {
+  return this.__getImageDataImpl?.(x, y, w, h) ?? new ImageData(w, h);
+});
+
+const putImageDataMock = vi.fn(function (this: MockableCanvasContext, imageData: ImageData, dx: number, dy: number) {
+  this.__putImageDataImpl?.(imageData, dx, dy);
+});
+
+const drawImageMock = vi.fn(function (this: MockableCanvasContext, source: CanvasImageSource, ...args: number[]) {
+  this.__drawImageImpl?.(source, ...args);
+});
+
 function parseHexChannel(value: string) {
   const parsed = Number.parseInt(value, 16);
   return Number.isNaN(parsed) ? 0 : parsed;
@@ -321,7 +354,7 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
     lineJoin: "round" as CanvasLineJoin,
     lineWidth: 1,
     imageSmoothingEnabled: true,
-    clearRect: (x: number, y: number, w: number, h: number) => {
+    __clearRectImpl: (x: number, y: number, w: number, h: number) => {
       ensureSize();
       const startX = Math.max(0, Math.floor(x));
       const startY = Math.max(0, Math.floor(y));
@@ -333,13 +366,16 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
         }
       }
     },
-    fillRect: (x: number, y: number, w: number, h: number) => {
+    clearRect: clearRectMock,
+    __fillRectImpl: (x: number, y: number, w: number, h: number) => {
       paintRect(x, y, w, h, parseColour(String(ctx.fillStyle)));
     },
+    fillRect: fillRectMock,
     beginPath: () => undefined,
     closePath: () => undefined,
     moveTo: () => undefined,
     lineTo: () => undefined,
+    bezierCurveTo: () => undefined,
     rect: () => undefined,
     roundRect: () => undefined,
     arc: () => undefined,
@@ -381,10 +417,11 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
     translate: () => undefined,
     rotate: () => undefined,
     scale: () => undefined,
-    setTransform: () => undefined,
+    __setTransformImpl: () => undefined,
+    setTransform: setTransformMock,
     resetTransform: () => undefined,
     createImageData: (w: number, h: number) => new ImageData(w, h),
-    getImageData: (x: number, y: number, w: number, h: number) => {
+    __getImageDataImpl: (x: number, y: number, w: number, h: number) => {
       ensureSize();
       const data = new Uint8ClampedArray(w * h * 4);
       for (let py = 0; py < h; py += 1) {
@@ -399,7 +436,8 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
       }
       return new ImageData(data, w, h);
     },
-    putImageData: (imageData: ImageData, dx: number, dy: number) => {
+    getImageData: getImageDataMock,
+    __putImageDataImpl: (imageData: ImageData, dx: number, dy: number) => {
       ensureSize();
       for (let py = 0; py < imageData.height; py += 1) {
         for (let px = 0; px < imageData.width; px += 1) {
@@ -413,7 +451,8 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
         }
       }
     },
-    drawImage: (source: CanvasImageSource, ...args: number[]) => {
+    putImageData: putImageDataMock,
+    __drawImageImpl: (source: CanvasImageSource, ...args: number[]) => {
       if (!(source instanceof HTMLCanvasElement)) {
         return;
       }
@@ -430,6 +469,7 @@ function installCanvasContext(canvas: HTMLCanvasElement) {
       const [dx = 0, dy = 0] = args;
       drawCanvas(source, dx, dy);
     },
+    drawImage: drawImageMock,
     createLinearGradient: () => ({ addColorStop: vi.fn() }),
     createRadialGradient: () => ({ addColorStop: vi.fn() }),
     setLineDash: () => undefined,

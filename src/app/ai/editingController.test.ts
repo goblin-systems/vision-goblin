@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { DocumentState, Layer, RasterLayer } from "../../editor/types";
 import { installPixelCanvasMock, readPixel, setPixel } from "../../test/pixelCanvasMock";
 import type { AiController } from "./controller";
+import type { RelightWorkflowController } from "./relight/controller";
 import type { AiInpaintingTask, AiImageAsset, AiMaskAsset, AiSegmentationTask, AiTask, AiTextReplacementTask } from "./types";
 import type { AiJobRecord } from "./jobQueue";
 import type { AiTaskSuccess } from "./contracts";
@@ -2544,6 +2545,160 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
         "error",
       );
       expect(aiController.queueTask).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("relight", () => {
+    it("starts the relight session, logs staged state, and opens the workflow", async () => {
+      const log = vi.fn();
+      const startRelightSession = vi.fn(async () => ({
+        inputScope: "selected-layers" as const,
+        prompt: "Add a warm side light.",
+        mask: makePaintedMaskCanvas(),
+        lights: [{
+          id: "light-1",
+          x: 120,
+          y: 80,
+          color: "#fff0c2",
+          intensity: 72,
+          direction: { x: -0.6, y: 0.8 },
+        }],
+      }));
+      const relightWorkflowController: RelightWorkflowController = {
+        apply: vi.fn(async () => {}),
+      };
+      const { createAiEditingController } = await import("./editingController");
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log,
+        saveDebugImage: vi.fn(),
+        startRelightSession,
+        relightWorkflowController,
+      });
+
+      await controller.relight();
+
+      expect(startRelightSession).toHaveBeenCalledWith(doc);
+      expect(log).toHaveBeenCalledWith(
+        'AI relight applying: lights=1, inputScope=selected-layers, prompt="Add a warm side light."',
+      );
+      expect(relightWorkflowController.apply).toHaveBeenCalledWith({
+        doc,
+        layer,
+        session: expect.objectContaining({
+          inputScope: "selected-layers",
+          prompt: "Add a warm side light.",
+          lights: expect.arrayContaining([
+            expect.objectContaining({ id: "light-1", intensity: 72 }),
+          ]),
+        }),
+      });
+    });
+
+    it("shows an error when relight wiring is unavailable", async () => {
+      const showToast = vi.fn();
+      const { createAiEditingController } = await import("./editingController");
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast,
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+      });
+
+      await controller.relight();
+
+      expect(showToast).toHaveBeenCalledWith("AI Relight is unavailable in this build.", "error");
+    });
+
+    it("does nothing when the relight session is cancelled", async () => {
+      const startRelightSession = vi.fn(async () => null);
+      const relightWorkflowController: RelightWorkflowController = {
+        apply: vi.fn(async () => {}),
+      };
+      const { createAiEditingController } = await import("./editingController");
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+        startRelightSession,
+        relightWorkflowController,
+      });
+
+      await controller.relight();
+
+      expect(startRelightSession).toHaveBeenCalledWith(doc);
+      expect(relightWorkflowController.apply).not.toHaveBeenCalled();
+    });
+
+    it("commits an active transform before opening relight so the live target is current", async () => {
+      const startRelightSession = vi.fn(async () => ({
+        inputScope: "selected-layers" as const,
+        prompt: "Add a warm side light.",
+        mask: makePaintedMaskCanvas(),
+        lights: [{
+          id: "light-1",
+          x: 120,
+          y: 80,
+          color: "#fff0c2",
+          intensity: 72,
+          direction: { x: -0.6, y: 0.8 },
+        }],
+      }));
+      const relightWorkflowController: RelightWorkflowController = {
+        apply: vi.fn(async () => {}),
+      };
+      const commitActiveTransform = vi.fn(() => {
+        layer.canvas.width = 320;
+        layer.canvas.height = 240;
+        layer.x = 15;
+        layer.y = 12;
+      });
+      const { createAiEditingController } = await import("./editingController");
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        hasActiveTransform: () => true,
+        commitActiveTransform,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+        startRelightSession,
+        relightWorkflowController,
+      });
+
+      await controller.relight();
+
+      expect(commitActiveTransform).toHaveBeenCalledTimes(1);
+      expect(startRelightSession).toHaveBeenCalledWith(doc);
+      expect(relightWorkflowController.apply).toHaveBeenCalledWith(expect.objectContaining({
+        doc,
+        layer,
+      }));
+      expect(layer.canvas.width).toBe(320);
+      expect(layer.canvas.height).toBe(240);
+      expect(layer.x).toBe(15);
+      expect(layer.y).toBe(12);
     });
   });
 

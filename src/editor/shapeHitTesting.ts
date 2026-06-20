@@ -1,6 +1,6 @@
-import type { DocumentState, Layer, RasterLayer, ShapeLayer, SmartObjectLayer, TextLayer } from "./types";
+import type { DocumentState, Layer, PathLayer, RasterLayer, ShapeLayer, SmartObjectLayer, TextLayer } from "./types";
 
-type PixelBackedLayer = RasterLayer | TextLayer | ShapeLayer | SmartObjectLayer;
+type PixelBackedLayer = RasterLayer | TextLayer | ShapeLayer | PathLayer | SmartObjectLayer;
 
 function isPointInsideLayerBounds(layer: PixelBackedLayer, docX: number, docY: number) {
   return docX >= layer.x
@@ -13,6 +13,7 @@ export function isPixelBackedLayer(layer: Layer): layer is PixelBackedLayer {
   return layer.type === "raster"
     || layer.type === "text"
     || layer.type === "shape"
+    || layer.type === "path"
     || layer.type === "smart-object";
 }
 

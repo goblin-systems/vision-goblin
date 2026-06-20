@@ -1,10 +1,14 @@
 import { pushHistory } from "./history";
-import type { AdjustmentKind, AdjustmentLayer, DocumentState, DropShadowEffect, GradientStop, Layer, LayerEffect, OutlineEffect, RasterLayer, ShapeKind, ShapeLayer, SmartObjectLayer, TextFill, TextLayer, TextLayerData, TextStroke } from "./types";
-import { cloneCanvas, cloneLayer, createAdjustmentLayer, createLayerCanvas, createShapeLayer, createTextLayer, fillLayer, snapshotDocument, syncLayerSource } from "./documents";
+import { clonePathData } from "./path";
+import type { PathData, PathFill, PathStroke, TextOnPathData } from "./path";
+import type { AdjustmentKind, AdjustmentLayer, DocumentState, DropShadowEffect, GradientStop, Layer, LayerEffect, OutlineEffect, PathLayer, RasterLayer, ShapeKind, ShapeLayer, SmartObjectLayer, TextFill, TextLayer, TextLayerData, TextStroke } from "./types";
+import { cloneCanvas, cloneLayer, createAdjustmentLayer, createLayerCanvas, createPathLayer, createShapeLayer, createTextLayer, fillLayer, snapshotDocument, syncLayerSource } from "./documents";
 import { defaultParamsForKind, ADJUSTMENT_LABELS } from "./adjustmentLayers";
 import { createSmartObjectLayer } from "./smartObject";
 import { nextId } from "./utils";
+import { createPathDataFromEffectiveSelection } from "./pathSelection";
 import { fitReplacementTextData, matchReplacementTextRendering, type ReplacementTextSignal, type ReplacementTextStyleHints } from "./textReplacementMatcher";
+import { createPathDataFromShapeLayer } from "./shapeToPath";
 
 type ReplacementBounds = { x: number; y: number; width: number; height: number };
 
@@ -81,6 +85,25 @@ export function addShapeLayer(doc: DocumentState, kind: ShapeKind, x: number, y:
   doc.redoStack = [];
   const label = kind === "rectangle" ? "Rectangle" : kind === "ellipse" ? "Ellipse" : "Line";
   const layer = createShapeLayer(name ?? `${label} ${doc.layers.length}`, kind, x, y);
+  doc.layers.push(layer);
+  doc.activeLayerId = layer.id;
+  pushHistory(doc, `Added ${layer.name}`);
+  return layer;
+}
+
+export function addPathLayer(
+  doc: DocumentState,
+  path: PathData,
+  name?: string,
+  options: {
+    fill?: PathFill | null;
+    stroke?: PathStroke | null;
+    textOnPath?: TextOnPathData | null;
+  } = {},
+) {
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  const layer = createPathLayer(name ?? `Path ${doc.layers.length}`, path, options);
   doc.layers.push(layer);
   doc.activeLayerId = layer.id;
   pushHistory(doc, `Added ${layer.name}`);
@@ -1145,6 +1168,7 @@ export function rasterizeLayer(
     name: old.name,
     canvas: cloneCanvas(old.canvas),
     sourceCanvas: cloneCanvas(old.canvas),
+    clippingPath: old.clippingPath ? clonePathData(old.clippingPath) : undefined,
     x: old.x,
     y: old.y,
     visible: old.visible,
@@ -1157,4 +1181,160 @@ export function rasterizeLayer(
   };
   layers[index] = rasterLayer;
   return rasterLayer;
+}
+
+export function convertShapeLayerToPathLayer(
+  layers: Layer[],
+  layerId: string,
+): Layer | null {
+  const index = layers.findIndex((layer) => layer.id === layerId);
+  if (index === -1) return null;
+  const old = layers[index];
+  if (old.type !== "shape") return null;
+
+  const path = createPathDataFromShapeLayer(old);
+  const pathLayer = createPathLayer(old.name, path, {
+    fill: old.shapeData.kind === "line" || !old.shapeData.fillColor ? null : { color: old.shapeData.fillColor },
+    stroke: old.shapeData.strokeColor ? {
+      color: old.shapeData.strokeColor,
+      width: Math.max(0, old.shapeData.strokeWidth),
+      lineCap: old.shapeData.kind === "line" ? "round" : "butt",
+      lineJoin: old.shapeData.kind === "line" ? "round" : "miter",
+    } : null,
+  });
+
+  pathLayer.id = old.id;
+  pathLayer.visible = old.visible;
+  pathLayer.opacity = old.opacity;
+  pathLayer.blendMode = old.blendMode;
+  pathLayer.locked = old.locked;
+  pathLayer.isBackground = old.isBackground;
+  pathLayer.clippingPath = old.clippingPath ? clonePathData(old.clippingPath) : undefined;
+  pathLayer.effects = old.effects ? [...old.effects] : [];
+  pathLayer.mask = old.mask;
+  pathLayer.aiProvenance = old.aiProvenance ? { ...old.aiProvenance, warnings: [...old.aiProvenance.warnings] } : undefined;
+  layers[index] = pathLayer;
+  return pathLayer;
+}
+
+export function isLayerClipCapable(layer: Layer): boolean {
+  return layer.type === "raster"
+    || layer.type === "text"
+    || layer.type === "shape"
+    || layer.type === "path"
+    || layer.type === "smart-object";
+}
+
+export function getClippingPathApplicationSelection(doc: DocumentState): { pathLayer: PathLayer; targetLayer: Layer } | null {
+  const selectedIds = getSelectedLayerIds(doc);
+  if (selectedIds.length !== 2) {
+    return null;
+  }
+  const selectedLayers = selectedIds
+    .map((layerId) => doc.layers.find((layer) => layer.id === layerId) ?? null)
+    .filter((layer): layer is Layer => !!layer);
+  if (selectedLayers.length !== 2) {
+    return null;
+  }
+  const pathLayer = selectedLayers.find((layer): layer is PathLayer => layer.type === "path") ?? null;
+  const targetLayer = selectedLayers.find((layer) => layer.id !== pathLayer?.id) ?? null;
+  if (!pathLayer || !targetLayer || !isLayerClipCapable(targetLayer) || targetLayer.isBackground) {
+    return null;
+  }
+  return { pathLayer, targetLayer };
+}
+
+export function applyPathLayerAsClippingPath(
+  doc: DocumentState,
+  pathLayerId: string,
+  targetLayerId: string,
+): { pathLayer: PathLayer; targetLayer: Layer } | null {
+  const pathIndex = doc.layers.findIndex((layer) => layer.id === pathLayerId);
+  const targetIndex = doc.layers.findIndex((layer) => layer.id === targetLayerId);
+  if (pathIndex < 0 || targetIndex < 0 || pathIndex === targetIndex) {
+    return null;
+  }
+  const pathLayer = doc.layers[pathIndex];
+  const targetLayer = doc.layers[targetIndex];
+  if (pathLayer?.type !== "path" || !targetLayer || !isLayerClipCapable(targetLayer) || targetLayer.isBackground) {
+    return null;
+  }
+
+  targetLayer.clippingPath = clonePathData(pathLayer.pathData.path);
+  doc.layers.splice(pathIndex, 1);
+  if (doc.activeLayerId === pathLayer.id) {
+    doc.activeLayerId = targetLayer.id;
+  }
+  doc.selectedLayerIds = [targetLayer.id];
+  return { pathLayer, targetLayer };
+}
+
+export function removeLayerClippingPath(layer: Layer): boolean {
+  if (!layer.clippingPath) {
+    return false;
+  }
+  layer.clippingPath = null;
+  return true;
+}
+
+export function releaseLayerClippingPath(doc: DocumentState, layerId: string): PathLayer | null {
+  const targetIndex = doc.layers.findIndex((layer) => layer.id === layerId);
+  if (targetIndex < 0) {
+    return null;
+  }
+  const targetLayer = doc.layers[targetIndex];
+  if (!targetLayer?.clippingPath || !isLayerClipCapable(targetLayer)) {
+    return null;
+  }
+
+  const released = createPathLayer(`${targetLayer.name} Clip Path`, targetLayer.clippingPath, {
+    fill: { color: "#4ADE80" },
+    stroke: { color: "#F8FAFC", width: 1.5, lineCap: "round", lineJoin: "round" },
+  });
+  targetLayer.clippingPath = null;
+  doc.layers.splice(targetIndex + 1, 0, released);
+  doc.activeLayerId = released.id;
+  doc.selectedLayerIds = [released.id];
+  return released;
+}
+
+export function convertSelectionToPathLayer(doc: DocumentState, name?: string) {
+  const path = createPathDataFromEffectiveSelection(doc);
+  if (!path) {
+    return null;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  const layer = createPathLayer(name ?? `Path ${doc.layers.length}`, path, {
+    fill: { color: "#4ADE80" },
+    stroke: { color: "#F8FAFC", width: 1.5, lineCap: "round", lineJoin: "round" },
+  });
+  doc.layers.push(layer);
+  doc.activeLayerId = layer.id;
+  doc.selectedLayerIds = [layer.id];
+  pushHistory(doc, `Converted selection to path`);
+  doc.dirty = true;
+  return layer;
+}
+
+export function releaseCompoundPath(layer: Layer): Layer | null {
+  if (layer.type !== "path") {
+    return null;
+  }
+  layer.pathData.path.subPaths.forEach((subPath) => {
+    subPath.operation = "add";
+  });
+  return layer;
+}
+
+export function setPathSubPathOperation(layer: Layer, subPathIndex: number, operation: "add" | "subtract") {
+  if (layer.type !== "path") {
+    return false;
+  }
+  const subPath = layer.pathData.path.subPaths[subPathIndex];
+  if (!subPath) {
+    return false;
+  }
+  subPath.operation = operation;
+  return true;
 }

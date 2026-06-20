@@ -747,6 +747,14 @@ interface CanvasPointerDeps {
   log: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
   /** When an AI mask session is active, returns the target canvas for selection results. Null means use doc.selectionMask as normal. */
   getSelectionMaskTarget: () => HTMLCanvasElement | null;
+  getCustomPointerOverlayHandler?: () => {
+    hitTest: (docX: number, docY: number, scale: number) => { cursor?: string; beginDrag?: () => boolean } | null;
+    dragTo: (docX: number, docY: number) => boolean;
+    endDrag: () => void;
+  } | null;
+  handlePathPointerDown?: (args: { doc: DocumentState; layer: Layer | null; point: { x: number; y: number }; scale: number }) => boolean;
+  handlePathPointerMove?: (args: { doc: DocumentState; layer: Layer | null; point: { x: number; y: number }; scale: number; mode: PointerState["mode"] }) => boolean;
+  handlePathPointerUp?: (args: { doc: DocumentState }) => boolean;
 }
 
 function shouldCommitPendingTransformBeforePointerAction(tool: string) {
@@ -764,6 +772,7 @@ function shouldCommitPendingTransformBeforePointerAction(tool: string) {
     "smudge",
     "clone-stamp",
     "healing-brush",
+    "pen",
     "text",
     "shape",
   ].includes(tool);
@@ -798,6 +807,7 @@ function isTransformInteractiveTool(tool: string) {
 export function createCanvasPointerController(deps: CanvasPointerDeps) {
   let polygonLastClickTime = 0;
   let healingSession: HealingStrokeSession | null = null;
+  let customPointerOverlayDragging = false;
 
   function clearHealingSession() {
     if (healingSession) {
@@ -811,7 +821,8 @@ export function createCanvasPointerController(deps: CanvasPointerDeps) {
     const doc = deps.getActiveDocument();
     if (!doc) return;
     const activeTool = deps.getActiveTool();
-    const { x, y } = getDocCoordinates(event.clientX, event.clientY, doc, deps.editorCanvas.getBoundingClientRect());
+    const pointerCoords = getDocCoordinates(event.clientX, event.clientY, doc, deps.editorCanvas.getBoundingClientRect());
+    const { x, y } = pointerCoords;
     deps.pointerState.lastDocX = x;
     deps.pointerState.lastDocY = y;
     deps.pointerState.startDocX = x;
@@ -856,6 +867,20 @@ export function createCanvasPointerController(deps: CanvasPointerDeps) {
     deps.pointerState.startSelectionRect = doc.selectionRect ? { ...doc.selectionRect } : null;
     deps.pointerState.startSelectionInverted = doc.selectionInverted;
 
+    const customPointerOverlay = deps.getCustomPointerOverlayHandler?.();
+    if (customPointerOverlay) {
+      const rect = deps.editorCanvas.getBoundingClientRect();
+      const scale = rect.width > 0 ? rect.width / Math.max(doc.width, 1) : 1;
+      const hit = customPointerOverlay.hitTest(x, y, scale);
+      if (hit?.beginDrag?.()) {
+        customPointerOverlayDragging = true;
+        deps.pointerState.mode = "move-layer";
+        deps.canvasWrap.classList.add("is-dragging");
+        deps.renderCanvas();
+        return;
+      }
+    }
+
     if (activeTool === "marquee") {
       deps.pointerState.mode = "marquee";
       doc.selectionRect = buildCropRect(x, y, x, y, doc);
@@ -894,6 +919,12 @@ export function createCanvasPointerController(deps: CanvasPointerDeps) {
     if (activeTool === "magic-wand") {
       deps.onLassoComplete();
       return;
+    }
+
+    if (activeTool === "pen") {
+      if (deps.handlePathPointerDown?.({ doc, layer, point: { x, y }, scale: pointerCoords.bounds.scale })) {
+        return;
+      }
     }
 
     if (activeTool === "text") {
@@ -1224,10 +1255,20 @@ export function createCanvasPointerController(deps: CanvasPointerDeps) {
     if (!doc) return;
     const layer = deps.getActiveLayer(doc);
     const coords = getDocCoordinates(event.clientX, event.clientY, doc, deps.editorCanvas.getBoundingClientRect());
+    const customPointerOverlay = deps.getCustomPointerOverlayHandler?.();
+
+    if (deps.handlePathPointerMove?.({ doc, layer, point: { x: coords.x, y: coords.y }, scale: coords.bounds.scale, mode: deps.pointerState.mode })) {
+      return;
+    }
 
     if (deps.pointerState.mode === "pan") {
       doc.panX = deps.pointerState.startPanX + (event.clientX - deps.pointerState.startClientX);
       doc.panY = deps.pointerState.startPanY + (event.clientY - deps.pointerState.startClientY);
+      deps.scheduleCanvasRender();
+      return;
+    }
+
+    if (customPointerOverlay && customPointerOverlayDragging && customPointerOverlay.dragTo(coords.x, coords.y)) {
       deps.scheduleCanvasRender();
       return;
     }
@@ -1535,12 +1576,33 @@ export function createCanvasPointerController(deps: CanvasPointerDeps) {
   }
 
   function handlePointerUp() {
+    deps.getCustomPointerOverlayHandler?.()?.endDrag();
     const doc = deps.getActiveDocument();
     const hadActiveMode = deps.pointerState.mode !== "none";
+    const customDragWasActive = customPointerOverlayDragging;
+    customPointerOverlayDragging = false;
+    if (customDragWasActive) {
+      deps.canvasWrap.classList.remove("is-dragging");
+      deps.pointerState.mode = "none";
+      deps.renderEditorState();
+      return;
+    }
     if (doc && deps.pointerState.mode === "pivot-drag") {
       deps.log("Pivot repositioned", "INFO");
+    } else if (doc && deps.pointerState.mode === "path-edit") {
+      if (deps.handlePathPointerUp?.({ doc })) {
+        deps.pointerState.mode = "none";
+        deps.pointerState.transformHandle = null;
+        deps.pointerState.creationLayerId = null;
+        clearHealingSession();
+        deps.canvasWrap.classList.remove("is-dragging", "is-panning");
+        if (hadActiveMode) deps.renderEditorState();
+        return;
+      }
     } else if (doc && deps.pointerState.mode === "move-layer") {
-      if (toolOwnsTransformDraft(deps.getActiveTool(), deps.getTransformDraft())) {
+      if (customDragWasActive) {
+        deps.log("Custom canvas overlay drag updated", "INFO");
+      } else if (toolOwnsTransformDraft(deps.getActiveTool(), deps.getTransformDraft())) {
         deps.log("Transform gesture updated", "INFO");
       } else {
         const entry = "Moved active layer";

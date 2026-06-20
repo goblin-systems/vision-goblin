@@ -4,6 +4,7 @@ import { pushHistory } from "../editor/history";
 import { addLayerMask, clearLayerMask, invertLayerMask, removeLayerMask } from "../editor/layerMask";
 import { applyPreset, cloneEffects, createEffect, getAllPresets, getEffectMeta, saveCustomPreset } from "../editor/layerStyles";
 import { rasterizeLayer } from "../editor/layers";
+import type { TextOnPathData } from "../editor/path";
 import { renderInspector as renderInspectorView } from "../editor/render";
 import { renderSmartObjectLayer, replaceSmartObjectSource } from "../editor/smartObject";
 import {
@@ -14,6 +15,7 @@ import {
   type Layer,
   type LayerEffect,
   type LinearGradientFill,
+  type PathLayer,
   type RadialGradientFill,
   type ShapeKind,
   type ShapeLayer,
@@ -60,6 +62,33 @@ export interface ShapeInspectorState {
   cornerRadius: number;
 }
 
+export interface PathInspectorState {
+  fillEnabled: boolean;
+  fillColor: string;
+  fillRule: PathLayer["pathData"]["path"]["fillRule"];
+  activeSubPathIndex: number;
+  activeSubPathOperation: "add" | "subtract";
+  strokeEnabled: boolean;
+  strokeColor: string;
+  strokeWidth: number;
+  strokeLineCap: CanvasLineCap;
+  strokeLineJoin: CanvasLineJoin;
+  textEnabled: boolean;
+  text: string;
+  textFontFamily: string;
+  textFontSize: number;
+  textColor: string;
+  textAlignment: TextOnPathData["alignment"];
+  textSubPathIndex: number | null;
+  textReversePath: boolean;
+  textFlipBaseline: boolean;
+  textBaselineOffset: number;
+  textOffset: number;
+  textSpacing: number;
+  textTrimStart: number;
+  textTrimEnd: number;
+}
+
 export interface SmartObjectInspectorState {
   scaleXPercent: number;
   scaleYPercent: number;
@@ -88,6 +117,8 @@ export interface InspectorControllerDeps {
   getMaskEditTarget: () => string | null;
   setMaskEditTarget: (layerId: string | null) => void;
   renderEditorState: () => void;
+  releaseActiveLayerClippingPath?: () => void;
+  removeActiveLayerClippingPath?: () => void;
   showToast: (message: string, variant?: ToastVariant) => void;
   log: (message: string, level?: LogLevel) => void;
   openGradientEditorForText: (
@@ -112,6 +143,7 @@ interface InspectorDomRefs {
   inspectorLayer: HTMLElement;
   textInspector: HTMLElement;
   shapeInspector: HTMLElement;
+  pathInspector: HTMLElement;
   adjustmentInspector: HTMLElement;
   smartObjectInspector: HTMLElement;
   effectsInspector: HTMLElement;
@@ -142,6 +174,34 @@ interface InspectorDomRefs {
   shapeStroke: HTMLInputElement;
   shapeStrokeWidth: HTMLInputElement;
   shapeCornerRadius: HTMLInputElement;
+  pathFillEnabled: HTMLInputElement;
+  pathFill: HTMLInputElement;
+  pathFillRule: HTMLSelectElement;
+  pathSubPathIndex: HTMLInputElement;
+  pathSubPathOperation: HTMLSelectElement;
+  pathStrokeEnabled: HTMLInputElement;
+  pathStroke: HTMLInputElement;
+  pathStrokeWidth: HTMLInputElement;
+  pathStrokeLineCap: HTMLSelectElement;
+  pathStrokeLineJoin: HTMLSelectElement;
+  pathTextEnabled: HTMLInputElement;
+  pathText: HTMLTextAreaElement;
+  pathTextFontFamily: HTMLInputElement;
+  pathTextFontSize: HTMLInputElement;
+  pathTextColor: HTMLInputElement;
+  pathTextAlignment: HTMLSelectElement;
+  pathTextSubPathIndex: HTMLInputElement;
+  pathTextReversePath: HTMLInputElement;
+  pathTextFlipBaseline: HTMLInputElement;
+  pathTextBaselineOffset: HTMLInputElement;
+  pathTextOffset: HTMLInputElement;
+  pathTextSpacing: HTMLInputElement;
+  pathTextTrimStart: HTMLInputElement;
+  pathTextTrimEnd: HTMLInputElement;
+  clippingInspector: HTMLElement;
+  clippingPathSummary: HTMLElement;
+  clippingReleaseBtn: HTMLButtonElement;
+  clippingRemoveBtn: HTMLButtonElement;
   effectsList: HTMLElement;
   effectsAddSelect: HTMLSelectElement;
   effectsClearBtn: HTMLButtonElement;
@@ -204,6 +264,7 @@ function getInspectorDomRefs(): InspectorDomRefs {
     inspectorLayer: byId<HTMLElement>("inspector-layer"),
     textInspector: byId<HTMLElement>("text-inspector"),
     shapeInspector: byId<HTMLElement>("shape-inspector"),
+    pathInspector: byId<HTMLElement>("path-inspector"),
     adjustmentInspector: byId<HTMLElement>("adjustment-inspector"),
     smartObjectInspector: byId<HTMLElement>("smart-object-inspector"),
     effectsInspector: byId<HTMLElement>("effects-inspector"),
@@ -234,6 +295,34 @@ function getInspectorDomRefs(): InspectorDomRefs {
     shapeStroke: byId<HTMLInputElement>("shape-stroke-input"),
     shapeStrokeWidth: byId<HTMLInputElement>("shape-stroke-width-input"),
     shapeCornerRadius: byId<HTMLInputElement>("shape-corner-radius-input"),
+    pathFillEnabled: byId<HTMLInputElement>("path-fill-enabled-input"),
+    pathFill: byId<HTMLInputElement>("path-fill-input"),
+    pathFillRule: byId<HTMLSelectElement>("path-fill-rule-select"),
+    pathSubPathIndex: byId<HTMLInputElement>("path-subpath-index-input"),
+    pathSubPathOperation: byId<HTMLSelectElement>("path-subpath-operation-select"),
+    pathStrokeEnabled: byId<HTMLInputElement>("path-stroke-enabled-input"),
+    pathStroke: byId<HTMLInputElement>("path-stroke-input"),
+    pathStrokeWidth: byId<HTMLInputElement>("path-stroke-width-input"),
+    pathStrokeLineCap: byId<HTMLSelectElement>("path-stroke-line-cap-select"),
+    pathStrokeLineJoin: byId<HTMLSelectElement>("path-stroke-line-join-select"),
+    pathTextEnabled: byId<HTMLInputElement>("path-text-enabled-input"),
+    pathText: byId<HTMLTextAreaElement>("path-text-input"),
+    pathTextFontFamily: byId<HTMLInputElement>("path-text-font-family-input"),
+    pathTextFontSize: byId<HTMLInputElement>("path-text-font-size-input"),
+    pathTextColor: byId<HTMLInputElement>("path-text-color-input"),
+    pathTextAlignment: byId<HTMLSelectElement>("path-text-alignment-select"),
+    pathTextSubPathIndex: byId<HTMLInputElement>("path-text-subpath-index-input"),
+    pathTextReversePath: byId<HTMLInputElement>("path-text-reverse-path-input"),
+    pathTextFlipBaseline: byId<HTMLInputElement>("path-text-flip-baseline-input"),
+    pathTextBaselineOffset: byId<HTMLInputElement>("path-text-baseline-offset-input"),
+    pathTextOffset: byId<HTMLInputElement>("path-text-offset-input"),
+    pathTextSpacing: byId<HTMLInputElement>("path-text-spacing-input"),
+    pathTextTrimStart: byId<HTMLInputElement>("path-text-trim-start-input"),
+    pathTextTrimEnd: byId<HTMLInputElement>("path-text-trim-end-input"),
+    clippingInspector: byId<HTMLElement>("clipping-inspector"),
+    clippingPathSummary: byId<HTMLElement>("clipping-path-summary"),
+    clippingReleaseBtn: byId<HTMLButtonElement>("clipping-release-btn"),
+    clippingRemoveBtn: byId<HTMLButtonElement>("clipping-remove-btn"),
     effectsList: byId<HTMLElement>("effects-list"),
     effectsAddSelect: byId<HTMLSelectElement>("effects-add-select"),
     effectsClearBtn: byId<HTMLButtonElement>("effects-clear-btn"),
@@ -313,6 +402,40 @@ export function applyShapeInspectorState(layer: ShapeLayer, state: ShapeInspecto
   layer.shapeData.strokeColor = state.strokeColor;
   layer.shapeData.strokeWidth = Math.max(0, state.strokeWidth || 0);
   layer.shapeData.cornerRadius = Math.max(0, state.cornerRadius || 0);
+  refreshLayerCanvas(layer);
+}
+
+export function applyPathInspectorState(layer: PathLayer, state: PathInspectorState) {
+  layer.pathData.fill = state.fillEnabled ? { color: state.fillColor } : null;
+  layer.pathData.path.fillRule = state.fillRule;
+  if (layer.pathData.path.subPaths[state.activeSubPathIndex]) {
+    layer.pathData.path.subPaths[state.activeSubPathIndex]!.operation = state.activeSubPathOperation;
+  }
+  layer.pathData.stroke = state.strokeEnabled
+    ? {
+      color: state.strokeColor,
+      width: Math.max(0, state.strokeWidth || 0),
+      lineCap: state.strokeLineCap,
+      lineJoin: state.strokeLineJoin,
+    }
+    : null;
+  layer.pathData.textOnPath = state.textEnabled
+    ? {
+      text: state.text || "Text on path",
+      fontFamily: state.textFontFamily || "Georgia",
+      fontSize: Math.max(8, state.textFontSize || 0),
+      color: state.textColor || "#f8fafc",
+      alignment: state.textAlignment,
+      subPathIndex: state.textSubPathIndex,
+      reversePath: state.textReversePath,
+      flipBaseline: state.textFlipBaseline,
+      baselineOffset: state.textBaselineOffset || 0,
+      offset: state.textOffset || 0,
+      spacing: state.textSpacing || 0,
+      trimStart: Math.max(0, state.textTrimStart || 0),
+      trimEnd: Math.max(0, state.textTrimEnd || 0),
+    }
+    : null;
   refreshLayerCanvas(layer);
 }
 
@@ -476,6 +599,36 @@ function readShapeInspectorState(refs: InspectorDomRefs): ShapeInspectorState {
   };
 }
 
+function readPathInspectorState(refs: InspectorDomRefs): PathInspectorState {
+  const rawSubPathIndex = refs.pathTextSubPathIndex.value.trim();
+  return {
+    fillEnabled: refs.pathFillEnabled.checked,
+    fillColor: refs.pathFill.value,
+    fillRule: refs.pathFillRule.value as PathLayer["pathData"]["path"]["fillRule"],
+    activeSubPathIndex: Math.max(0, Math.floor(Number(refs.pathSubPathIndex.value) || 0)),
+    activeSubPathOperation: refs.pathSubPathOperation.value === "subtract" ? "subtract" : "add",
+    strokeEnabled: refs.pathStrokeEnabled.checked,
+    strokeColor: refs.pathStroke.value,
+    strokeWidth: Number(refs.pathStrokeWidth.value) || 0,
+    strokeLineCap: refs.pathStrokeLineCap.value as CanvasLineCap,
+    strokeLineJoin: refs.pathStrokeLineJoin.value as CanvasLineJoin,
+    textEnabled: refs.pathTextEnabled.checked,
+    text: refs.pathText.value,
+    textFontFamily: refs.pathTextFontFamily.value,
+    textFontSize: Number(refs.pathTextFontSize.value) || 0,
+    textColor: refs.pathTextColor.value,
+    textAlignment: refs.pathTextAlignment.value as TextOnPathData["alignment"],
+    textSubPathIndex: rawSubPathIndex === "" ? null : Math.max(0, Math.floor(Number(rawSubPathIndex) || 0)),
+    textReversePath: refs.pathTextReversePath.checked,
+    textFlipBaseline: refs.pathTextFlipBaseline.checked,
+    textBaselineOffset: Number(refs.pathTextBaselineOffset.value) || 0,
+    textOffset: Number(refs.pathTextOffset.value) || 0,
+    textSpacing: Number(refs.pathTextSpacing.value) || 0,
+    textTrimStart: Math.max(0, Number(refs.pathTextTrimStart.value) || 0),
+    textTrimEnd: Math.max(0, Number(refs.pathTextTrimEnd.value) || 0),
+  };
+}
+
 function readSmartObjectInspectorState(refs: InspectorDomRefs): SmartObjectInspectorState {
   return {
     scaleXPercent: Number(refs.soScaleX.value) || 100,
@@ -501,6 +654,33 @@ function applyMaskInspectorUi(refs: InspectorDomRefs, state: MaskInspectorUiStat
   refs.adjMaskDeleteBtn.disabled = state.deleteDisabled;
   refs.adjMaskEditRow.hidden = state.editRowHidden;
   refs.adjMaskEditToggle.checked = state.editChecked;
+}
+
+function syncPathInspectorControlAvailability(refs: InspectorDomRefs) {
+  const fillEnabled = refs.pathFillEnabled.checked;
+  refs.pathFill.disabled = !fillEnabled;
+  refs.pathFillRule.disabled = !fillEnabled;
+
+  const strokeEnabled = refs.pathStrokeEnabled.checked;
+  refs.pathStroke.disabled = !strokeEnabled;
+  refs.pathStrokeWidth.disabled = !strokeEnabled;
+  refs.pathStrokeLineCap.disabled = !strokeEnabled;
+  refs.pathStrokeLineJoin.disabled = !strokeEnabled;
+
+  const textEnabled = refs.pathTextEnabled.checked;
+  refs.pathText.disabled = !textEnabled;
+  refs.pathTextFontFamily.disabled = !textEnabled;
+  refs.pathTextFontSize.disabled = !textEnabled;
+  refs.pathTextColor.disabled = !textEnabled;
+  refs.pathTextAlignment.disabled = !textEnabled;
+  refs.pathTextSubPathIndex.disabled = !textEnabled;
+  refs.pathTextReversePath.disabled = !textEnabled;
+  refs.pathTextFlipBaseline.disabled = !textEnabled;
+  refs.pathTextBaselineOffset.disabled = !textEnabled;
+  refs.pathTextOffset.disabled = !textEnabled;
+  refs.pathTextSpacing.disabled = !textEnabled;
+  refs.pathTextTrimStart.disabled = !textEnabled;
+  refs.pathTextTrimEnd.disabled = !textEnabled;
 }
 
 function populateEffectPresetSelect(select: HTMLSelectElement) {
@@ -543,6 +723,8 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
       applyTextInspectorState(layer, readTextInspectorState(refs, layer.textData.fill));
     } else if (layer.type === "shape") {
       applyShapeInspectorState(layer, readShapeInspectorState(refs));
+    } else if (layer.type === "path") {
+      applyPathInspectorState(layer, readPathInspectorState(refs));
     } else if (layer.type === "adjustment") {
       applyAdjustmentInspectorState(layer, refs);
     } else if (layer.type === "smart-object") {
@@ -761,7 +943,7 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
     }
     const layer = deps.getActiveLayer(doc);
     if (!layer || layer.type === "raster" || layer.type === "adjustment") {
-      deps.showToast("Select a text, shape, or smart object layer to rasterize", "error");
+      deps.showToast("Select a text, shape, path, or smart object layer to rasterize", "error");
       return;
     }
     doc.undoStack.push(snapshotDocument(doc));
@@ -791,6 +973,7 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
       inspectorLayer: refs.inspectorLayer,
       textInspector: refs.textInspector,
       shapeInspector: refs.shapeInspector,
+      pathInspector: refs.pathInspector,
       adjustmentInspector: refs.adjustmentInspector,
       smartObjectInspector: refs.smartObjectInspector,
       effectsInspector: refs.effectsInspector,
@@ -814,6 +997,32 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
       shapeStroke: refs.shapeStroke,
       shapeStrokeWidth: refs.shapeStrokeWidth,
       shapeCornerRadius: refs.shapeCornerRadius,
+      pathFillEnabled: refs.pathFillEnabled,
+      pathFill: refs.pathFill,
+      pathFillRule: refs.pathFillRule,
+      pathSubPathIndex: refs.pathSubPathIndex,
+      pathSubPathOperation: refs.pathSubPathOperation,
+      pathStrokeEnabled: refs.pathStrokeEnabled,
+      pathStroke: refs.pathStroke,
+      pathStrokeWidth: refs.pathStrokeWidth,
+      pathStrokeLineCap: refs.pathStrokeLineCap,
+      pathStrokeLineJoin: refs.pathStrokeLineJoin,
+      pathTextEnabled: refs.pathTextEnabled,
+      pathText: refs.pathText,
+      pathTextFontFamily: refs.pathTextFontFamily,
+      pathTextFontSize: refs.pathTextFontSize,
+      pathTextColor: refs.pathTextColor,
+      pathTextAlignment: refs.pathTextAlignment,
+      pathTextSubPathIndex: refs.pathTextSubPathIndex,
+      pathTextReversePath: refs.pathTextReversePath,
+      pathTextFlipBaseline: refs.pathTextFlipBaseline,
+      pathTextBaselineOffset: refs.pathTextBaselineOffset,
+      pathTextOffset: refs.pathTextOffset,
+      pathTextSpacing: refs.pathTextSpacing,
+      pathTextTrimStart: refs.pathTextTrimStart,
+      pathTextTrimEnd: refs.pathTextTrimEnd,
+      clippingInspector: refs.clippingInspector,
+      clippingPathSummary: refs.clippingPathSummary,
       onEffectChange: applyEffectsFromDynamicUi,
       effectsList: refs.effectsList,
       adjKindBadge: refs.adjKindBadge,
@@ -853,6 +1062,8 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
     applyMaskInspectorUi(refs, getMaskInspectorUiState(deps.getActiveLayer(doc), deps.getMaskEditTarget()));
 
     const activeLayer = deps.getActiveLayer(doc);
+    refs.clippingReleaseBtn.disabled = !activeLayer?.clippingPath;
+    refs.clippingRemoveBtn.disabled = !activeLayer?.clippingPath;
     if (activeLayer?.type === "text") {
       const fill = activeLayer.textData.fill;
       refs.textFillTypeSelect.value = fill.type;
@@ -862,7 +1073,37 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
       syncTextFillTypeVisibility();
       refs.textStrokeColor.value = activeLayer.textData.stroke?.color ?? "#000000";
       refs.textStrokeWidth.value = String(activeLayer.textData.stroke?.width ?? 0);
+    } else if (activeLayer?.type === "path") {
+      refs.pathFillEnabled.checked = !!activeLayer.pathData.fill;
+      refs.pathFill.value = activeLayer.pathData.fill?.color ?? "#4ade80";
+      refs.pathFillRule.value = activeLayer.pathData.path.fillRule;
+      const activeSubPathIndex = activeLayer.pathData.textOnPath?.subPathIndex ?? 0;
+      refs.pathSubPathIndex.value = String(activeSubPathIndex);
+      refs.pathSubPathOperation.value = activeLayer.pathData.path.subPaths[activeSubPathIndex]?.operation ?? "add";
+      refs.pathStrokeEnabled.checked = !!activeLayer.pathData.stroke;
+      refs.pathStroke.value = activeLayer.pathData.stroke?.color ?? "#f8fafc";
+      refs.pathStrokeWidth.value = String(activeLayer.pathData.stroke?.width ?? 0);
+      refs.pathStrokeLineCap.value = activeLayer.pathData.stroke?.lineCap ?? "round";
+      refs.pathStrokeLineJoin.value = activeLayer.pathData.stroke?.lineJoin ?? "round";
+      refs.pathTextEnabled.checked = !!activeLayer.pathData.textOnPath;
+      refs.pathText.value = activeLayer.pathData.textOnPath?.text ?? "";
+      refs.pathTextFontFamily.value = activeLayer.pathData.textOnPath?.fontFamily ?? "Georgia";
+      refs.pathTextFontSize.value = String(activeLayer.pathData.textOnPath?.fontSize ?? 48);
+      refs.pathTextColor.value = activeLayer.pathData.textOnPath?.color ?? "#f8fafc";
+      refs.pathTextAlignment.value = activeLayer.pathData.textOnPath?.alignment ?? "start";
+      refs.pathTextSubPathIndex.value = activeLayer.pathData.textOnPath?.subPathIndex != null
+        ? String(activeLayer.pathData.textOnPath.subPathIndex)
+        : "";
+      refs.pathTextReversePath.checked = activeLayer.pathData.textOnPath?.reversePath ?? false;
+      refs.pathTextFlipBaseline.checked = activeLayer.pathData.textOnPath?.flipBaseline ?? false;
+      refs.pathTextBaselineOffset.value = String(activeLayer.pathData.textOnPath?.baselineOffset ?? 0);
+      refs.pathTextOffset.value = String(activeLayer.pathData.textOnPath?.offset ?? 0);
+      refs.pathTextSpacing.value = String(activeLayer.pathData.textOnPath?.spacing ?? 0);
+      refs.pathTextTrimStart.value = String(activeLayer.pathData.textOnPath?.trimStart ?? 0);
+      refs.pathTextTrimEnd.value = String(activeLayer.pathData.textOnPath?.trimEnd ?? 0);
     }
+
+    syncPathInspectorControlAvailability(refs);
 
     applyIcons();
   }
@@ -895,6 +1136,8 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
       "text-value-input", "text-font-size-input", "text-line-height-input", "text-kerning-input", "text-box-width-input", "text-box-height-input",
       "text-alignment-select", "text-fill-input", "text-bold-input", "text-italic-input", "text-underline-input", "text-strikethrough-input", "shape-kind-inspector-select", "shape-width-input",
       "shape-height-input", "shape-fill-input", "shape-stroke-input", "shape-stroke-width-input", "shape-corner-radius-input",
+      "path-fill-enabled-input", "path-fill-input", "path-fill-rule-select", "path-subpath-index-input", "path-subpath-operation-select", "path-stroke-enabled-input", "path-stroke-input", "path-stroke-width-input", "path-stroke-line-cap-select", "path-stroke-line-join-select",
+      "path-text-enabled-input", "path-text-input", "path-text-font-family-input", "path-text-font-size-input", "path-text-color-input", "path-text-alignment-select", "path-text-subpath-index-input", "path-text-reverse-path-input", "path-text-flip-baseline-input", "path-text-baseline-offset-input", "path-text-offset-input", "path-text-spacing-input", "path-text-trim-start-input", "path-text-trim-end-input",
       "adj-bc-brightness", "adj-bc-contrast",
       "adj-hs-hue", "adj-hs-saturation", "adj-hs-lightness",
       "adj-levels-black", "adj-levels-gamma", "adj-levels-white",
@@ -972,6 +1215,23 @@ export function createInspectorController(deps: InspectorControllerDeps): Inspec
     refs.textStrokeColor.addEventListener("change", applyInspectorLayerEdits);
     refs.textStrokeWidth.addEventListener("input", applyInspectorLayerEdits);
     refs.textStrokeWidth.addEventListener("change", applyInspectorLayerEdits);
+    refs.pathFillEnabled.addEventListener("change", () => {
+      syncPathInspectorControlAvailability(refs);
+    });
+    refs.pathStrokeEnabled.addEventListener("change", () => {
+      syncPathInspectorControlAvailability(refs);
+    });
+    refs.pathTextEnabled.addEventListener("change", () => {
+      syncPathInspectorControlAvailability(refs);
+    });
+
+    refs.clippingReleaseBtn.addEventListener("click", () => {
+      deps.releaseActiveLayerClippingPath?.();
+    });
+
+    refs.clippingRemoveBtn.addEventListener("click", () => {
+      deps.removeActiveLayerClippingPath?.();
+    });
 
     refs.effectsAddSelect.addEventListener("change", () => {
       const type = refs.effectsAddSelect.value as EffectType;

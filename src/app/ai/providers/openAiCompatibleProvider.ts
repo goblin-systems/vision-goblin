@@ -377,6 +377,7 @@ async function executeInpainting(
     const inpaintingPromptContract = buildInpaintingPromptContract({
       guideMode: request.task.options?.guideMode,
       image: request.task.input.image,
+      structuredContext: request.task.options?.structuredContext,
     });
     const prompt = `${inpaintingPromptContract.systemPrompt}\n\n${inpaintingPromptContract.inputOrder}\n\n${request.task.prompt}`;
     const requestInspection = createInspectionRequestSnapshot(prompt, [

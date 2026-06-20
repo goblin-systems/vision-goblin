@@ -4,7 +4,6 @@ These epics remain in scope, but are not current delivery priorities.
 
 ## Standalone AI editing
 
-- `F4.3` -> `backlog/epic-f430-ai-relight.md`
 - `F4.5` -> `backlog/epic-f450-ai-smart-recolor.md`
 - `F4.10` -> `backlog/epic-f470-assistive-surfaces.md`
 

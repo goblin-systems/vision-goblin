@@ -74,6 +74,7 @@ export function createInspectionRequestSnapshotFromTask(task: AiTask): AiProvide
     const contract = buildInpaintingPromptContract({
       guideMode: task.options?.guideMode,
       image: task.input.image,
+      structuredContext: task.options?.structuredContext,
     });
     const combinedPrompt = `${contract.systemPrompt}\n\n${contract.inputOrder}\n\n${task.prompt}`;
     return createInspectionRequestSnapshot(combinedPrompt, createInspectionAssetsFromTask(task));

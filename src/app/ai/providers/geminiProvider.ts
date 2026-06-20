@@ -442,6 +442,7 @@ async function executeInpainting(
     const inpaintingPromptContract = buildInpaintingPromptContract({
       guideMode,
       image: request.task.input.image,
+      structuredContext: request.task.options?.structuredContext,
     });
 
     const combinedPrompt = `${inpaintingPromptContract.systemPrompt}\n\n${inpaintingPromptContract.inputOrder}\n\n${request.task.prompt}`;

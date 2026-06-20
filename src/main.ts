@@ -36,24 +36,44 @@ import type { UiTheme } from "./app/theme";
 import { createAiController } from "./app/ai/controller";
 import { createAiEditingController } from "./app/ai/editingController";
 import { createAiMaskSessionController } from "./app/ai/aiMaskSession";
+import { createRelightSessionController } from "./app/ai/relight/session";
+import { createRelightWorkflowController } from "./app/ai/relight/controller";
 import { configureDebugLogging, debugLog, getDebugLogPath, openDebugLogFolder, saveAiDebugImage } from "./logger";
-import { enforceHistoryBudget, pushHistory } from "./editor/history";
+import { beginDocumentOperation, cancelDocumentOperation, commitDocumentOperation, enforceHistoryBudget, markDocumentOperationChanged, pushHistory } from "./editor/history";
 import { getResizeOffset } from "./editor/geometry";
-import { addLayer, addAdjustmentLayer, addShapeLayer, addTextLayer, getSelectedLayerIds, setBackgroundLayerColor } from "./editor/layers";
-import type { AdjustmentKind, DocumentState, Layer, PointerState, ResizeAnchor } from "./editor/types";
+import { addLayer, addAdjustmentLayer, addShapeLayer, addTextLayer, applyPathLayerAsClippingPath, convertSelectionToPathLayer, convertShapeLayerToPathLayer, getClippingPathApplicationSelection, getSelectedLayerIds, releaseCompoundPath, releaseLayerClippingPath, removeLayerClippingPath, setBackgroundLayerColor, setPathSubPathOperation } from "./editor/layers";
+import type { AdjustmentKind, DocumentState, Layer, PathLayer, PointerState, ResizeAnchor } from "./editor/types";
 import { createCanvasPointerController } from "./editor/canvasPointer";
-import { getLayerContext, resizeCanvasDocument, restoreDocumentFromSnapshot, snapshotDocument, syncLayerSource } from "./editor/documents";
+import { createPathLayer, getLayerContext, refreshLayerCanvas, resizeCanvasDocument, restoreDocumentFromSnapshot, snapshotDocument, syncLayerSource } from "./editor/documents";
 import { clamp } from "./editor/utils";
 import { ADJUSTMENT_LABELS } from "./editor/adjustmentLayers";
 import { convertToSmartObject } from "./editor/smartObject";
 import { alignLeft, alignRight, alignTop, alignBottom, alignCenterH, alignCenterV, distributeH, distributeV, type AlignTarget } from "./editor/alignment";
 import { togglePalette } from "./editor/commandPalette";
-import { applySelectionClip, type SelectionMode } from "./editor/selection";
+import { applySelectionClip, maskBoundingRect, resolveEffectiveSelectionMask, type SelectionMode } from "./editor/selection";
 import { registerCommands, executeCommand, applyKeybindings, getCommand, getCommandExecutionStatus } from "./editor/commands";
 import { createSelectionController } from "./editor/selectionController";
 import { createTransformController } from "./editor/transformController";
 import { createGoblinPersonalityController } from "./app/goblin/personalityController";
 import { createPaletteController } from "./app/paletteController";
+import {
+  appendAnchorToPath,
+  beginCreateAnchorDrag,
+  beginPathPointDrag,
+  clearPathEditorInteraction,
+  closeOpenPath,
+  createEmptyPathData,
+  createPathEditorSession,
+  deleteSelectedPathPoint,
+  finalizeOpenPath,
+  hasRenderablePath,
+  hitTestPathData,
+  insertAnchorOnSegment,
+  movePathPoint,
+  type PathEditorHit,
+  type PathEditorSession,
+} from "./editor/pathEditor";
+import { rasterizePathLayerToSelectionMask } from "./editor/pathSelection";
 
 const documentSession = createDocumentSession();
 const documents = documentSession.documents;
@@ -74,6 +94,7 @@ let textCanvasEditingController: ReturnType<typeof createTextCanvasEditingContro
 let aiController: ReturnType<typeof createAiController>;
 let aiEditingController: ReturnType<typeof createAiEditingController>;
 let goblinPersonalityController: ReturnType<typeof createGoblinPersonalityController>;
+let relightWorkflowController: ReturnType<typeof createRelightWorkflowController>;
 
 const windowSubtitle = document.querySelector<HTMLElement>(".window-subtitle");
 if (!windowSubtitle) {
@@ -189,6 +210,234 @@ let pointerState: PointerState = {
   creationLayerId: null,
 };
 
+let pathEditorSession: PathEditorSession = createPathEditorSession();
+
+function getPathLayerById(doc: DocumentState, layerId: string | null): PathLayer | null {
+  if (!layerId) {
+    return null;
+  }
+  const layer = doc.layers.find((item) => item.id === layerId);
+  return layer?.type === "path" ? layer : null;
+}
+
+function getPenOverlayState() {
+  const doc = getActiveDocument();
+  if (!doc || settings.activeTool !== "pen") {
+    return null;
+  }
+  const openLayer = getPathLayerById(doc, pathEditorSession.openPathLayerId);
+  const activeLayer = getActiveLayer(doc);
+  const overlayLayer = openLayer ?? (activeLayer?.type === "path" ? activeLayer : null);
+  if (!overlayLayer) {
+    return null;
+  }
+  return {
+    layer: overlayLayer,
+    selectedPoint: pathEditorSession.selectedPoint,
+    hoveredHit: pathEditorSession.hoveredHit,
+    openPath: pathEditorSession.openPathLayerId === overlayLayer.id,
+  };
+}
+
+function createPenPathLayer(doc: DocumentState) {
+  const strokeColour = editorInteractionController.getBrushState().activeColour;
+  const layer = createPathLayer(`Path ${doc.layers.length}`, createEmptyPathData(), {
+    fill: null,
+    stroke: {
+      color: strokeColour,
+      width: 2,
+      lineCap: "round",
+      lineJoin: "round",
+    },
+  });
+  doc.layers.push(layer);
+  doc.activeLayerId = layer.id;
+  doc.selectedLayerIds = [layer.id];
+  return layer;
+}
+
+function resetPathEditorSession() {
+  pathEditorSession = createPathEditorSession();
+}
+
+function finalizePenPath(reason: "finalized" | "cancelled" = "finalized") {
+  const doc = getActiveDocument();
+  const layer = doc ? getPathLayerById(doc, pathEditorSession.openPathLayerId) : null;
+  if (!doc || !layer) {
+    resetPathEditorSession();
+    renderEditorState();
+    return false;
+  }
+  layer.pathData.path = finalizeOpenPath(layer.pathData.path);
+  if (!hasRenderablePath(layer.pathData.path)) {
+    doc.layers = doc.layers.filter((item) => item.id !== layer.id);
+    if (doc.activeLayerId === layer.id) {
+      doc.activeLayerId = doc.layers[doc.layers.length - 1]?.id ?? "";
+      doc.selectedLayerIds = doc.activeLayerId ? [doc.activeLayerId] : [];
+    }
+    cancelDocumentOperation();
+  } else {
+    refreshLayerCanvas(layer);
+    markDocumentOperationChanged();
+    commitDocumentOperation(doc, "Created path layer");
+  }
+  resetPathEditorSession();
+  renderEditorState();
+  if (reason === "finalized") {
+    showToast("Path finished", "success");
+  }
+  return true;
+}
+
+function deleteSelectedPenPoint() {
+  const doc = getActiveDocument();
+  const activeLayer = doc ? getActiveLayer(doc) : null;
+  if (!doc || activeLayer?.type !== "path" || !pathEditorSession.selectedPoint) {
+    return false;
+  }
+  beginDocumentOperation(snapshotDocument(doc));
+  const result = deleteSelectedPathPoint(activeLayer.pathData.path, pathEditorSession.selectedPoint);
+  activeLayer.pathData.path = result.pathData;
+  refreshLayerCanvas(activeLayer);
+  pathEditorSession = {
+    ...pathEditorSession,
+    selectedPoint: result.nextSelectedPoint,
+    hoveredHit: null,
+  };
+  markDocumentOperationChanged();
+  commitDocumentOperation(doc, "Edited path points");
+  renderEditorState();
+  return true;
+}
+
+function handlePenPointerDown(args: { doc: DocumentState; layer: Layer | null; point: { x: number; y: number }; scale: number }) {
+  const openLayer = getPathLayerById(args.doc, pathEditorSession.openPathLayerId);
+  const editableLayer = openLayer ?? (args.layer?.type === "path" ? args.layer : null);
+  const pathHit = (editableLayer ? hitTestPathData(editableLayer.pathData.path, args.point, args.scale) : null) as PathEditorHit | null;
+
+  if (openLayer && pathHit?.kind === "anchor" && pathHit.canClose) {
+    openLayer.pathData.path = closeOpenPath(openLayer.pathData.path);
+    refreshLayerCanvas(openLayer);
+    markDocumentOperationChanged();
+    commitDocumentOperation(args.doc, "Created path layer");
+    resetPathEditorSession();
+    renderEditorState();
+    showToast("Path closed", "success");
+    return true;
+  }
+
+  if (editableLayer && pathHit && pathEditorSession.openPathLayerId !== editableLayer.id) {
+    pathEditorSession = {
+      ...pathEditorSession,
+      selectedPoint: pathHit.kind === "segment"
+        ? null
+        : { subPathIndex: pathHit.subPathIndex, anchorIndex: pathHit.anchorIndex, kind: pathHit.kind },
+      hoveredHit: pathHit,
+    };
+    beginDocumentOperation(snapshotDocument(args.doc));
+    if (pathHit.kind === "segment") {
+      const inserted = insertAnchorOnSegment(editableLayer.pathData.path, pathHit);
+      editableLayer.pathData.path = inserted.pathData;
+      refreshLayerCanvas(editableLayer);
+      markDocumentOperationChanged();
+      pathEditorSession = {
+        ...pathEditorSession,
+        selectedPoint: inserted.ref,
+        drag: beginPathPointDrag(editableLayer.id, editableLayer.pathData.path, {
+          kind: "anchor",
+          subPathIndex: inserted.ref.subPathIndex,
+          anchorIndex: inserted.ref.anchorIndex,
+          point: args.point,
+          canClose: false,
+          distanceSquared: 0,
+        }, args.point),
+      };
+    } else {
+      pathEditorSession = {
+        ...pathEditorSession,
+        drag: beginPathPointDrag(editableLayer.id, editableLayer.pathData.path, pathHit, args.point),
+      };
+    }
+    pointerState.mode = "path-edit";
+    canvasWrap.classList.add("is-dragging");
+    renderEditorState();
+    return true;
+  }
+
+  if (!openLayer) {
+    beginDocumentOperation(snapshotDocument(args.doc));
+    const nextLayer = createPenPathLayer(args.doc);
+    const appended = appendAnchorToPath(nextLayer.pathData.path, args.point);
+    nextLayer.pathData.path = appended.pathData;
+    refreshLayerCanvas(nextLayer);
+    markDocumentOperationChanged();
+    pathEditorSession = {
+      ...pathEditorSession,
+      openPathLayerId: nextLayer.id,
+      selectedPoint: appended.ref,
+      hoveredHit: null,
+      drag: beginCreateAnchorDrag(nextLayer.id, nextLayer.pathData.path, appended.ref, args.point, appended.previousAnchorIndex),
+    };
+    pointerState.mode = "path-edit";
+    canvasWrap.classList.add("is-dragging");
+    renderEditorState();
+    return true;
+  }
+
+  const appended = appendAnchorToPath(openLayer.pathData.path, args.point);
+  openLayer.pathData.path = appended.pathData;
+  refreshLayerCanvas(openLayer);
+  markDocumentOperationChanged();
+  pathEditorSession = {
+    ...pathEditorSession,
+    selectedPoint: appended.ref,
+    hoveredHit: null,
+    drag: beginCreateAnchorDrag(openLayer.id, openLayer.pathData.path, appended.ref, args.point, appended.previousAnchorIndex),
+  };
+  pointerState.mode = "path-edit";
+  canvasWrap.classList.add("is-dragging");
+  renderEditorState();
+  return true;
+}
+
+function handlePenPointerMove(args: { doc: DocumentState; layer: Layer | null; point: { x: number; y: number }; scale: number; mode: PointerState["mode"] }) {
+  const activeLayer = getPathLayerById(args.doc, pathEditorSession.openPathLayerId)
+    ?? (args.layer?.type === "path" ? args.layer : null);
+  if (pathEditorSession.drag && activeLayer && pathEditorSession.drag.layerId === activeLayer.id) {
+    activeLayer.pathData.path = movePathPoint(activeLayer.pathData.path, pathEditorSession.drag, args.point);
+    refreshLayerCanvas(activeLayer);
+    markDocumentOperationChanged();
+    scheduleCanvasRender();
+    return true;
+  }
+  if (settings.activeTool !== "pen" || args.mode !== "none" || !activeLayer) {
+    return false;
+  }
+  const nextHit = hitTestPathData(activeLayer.pathData.path, args.point, args.scale) ?? null;
+  const previous = JSON.stringify(pathEditorSession.hoveredHit);
+  const next = JSON.stringify(nextHit);
+  if (previous !== next) {
+    pathEditorSession = { ...pathEditorSession, hoveredHit: nextHit };
+    scheduleCanvasRender();
+    return true;
+  }
+  return false;
+}
+
+function handlePenPointerUp(args: { doc: DocumentState }) {
+  const drag = pathEditorSession.drag;
+  if (!drag) {
+    pathEditorSession = clearPathEditorInteraction(pathEditorSession);
+    return true;
+  }
+  pathEditorSession = { ...pathEditorSession, drag: null };
+  if (drag.type !== "create-anchor") {
+    commitDocumentOperation(args.doc, "Edited path points");
+  }
+  renderEditorState();
+  return true;
+}
+
 function getEffectiveMarqueeMode(): SelectionMode {
   return selectionController.getEffectiveMarqueeMode();
 }
@@ -303,6 +552,22 @@ const aiMaskSessionController = createAiMaskSessionController({
   showToast,
 });
 
+let relightSessionController: ReturnType<typeof createRelightSessionController>;
+
+relightSessionController = createRelightSessionController({
+  mountRoot: aiMaskSessionMount,
+  getActiveTool: () => settings.activeTool,
+  setActiveTool: (tool) => {
+    settings = { ...settings, activeTool: tool };
+    renderEditorState();
+  },
+  setSelectionMode: (mode) => setMarqueeMode(mode),
+  getSelectionMode: () => getCapturedOrEffectiveMode(),
+  renderCanvas,
+  renderEditorState,
+  showToast,
+});
+
 const editorInteractionController = createEditorInteractionController({
   canvasStage,
   getDocuments: () => documents,
@@ -328,6 +593,13 @@ const editorInteractionController = createEditorInteractionController({
   renderToolState,
   renderBrushUI: updateBrushUI,
   swapPaletteColours: () => paletteController.swapPrimarySecondary(),
+  isRelightSessionActive: () => relightSessionController.isActive(),
+  completeRelightSession: () => {
+    relightSessionController.complete();
+  },
+  cancelRelightSession: () => {
+    relightSessionController.cancel();
+  },
   isAiMaskSessionActive: () => aiMaskSessionController.isActive(),
   completeAiMaskSession: () => {
     aiMaskSessionController.complete();
@@ -335,6 +607,9 @@ const editorInteractionController = createEditorInteractionController({
   cancelAiMaskSession: () => {
     aiMaskSessionController.cancel();
   },
+  isPenPathOpen: () => pathEditorSession.openPathLayerId !== null,
+  finalizePenPath: () => finalizePenPath(),
+  deleteSelectedPenPoint: () => settings.activeTool === "pen" && deleteSelectedPenPoint(),
   showToast,
   log: debugLog,
 });
@@ -401,10 +676,10 @@ const canvasPointer = createCanvasPointerController({
     if (!doc?.selectionPath || doc.selectionPath.closed) return;
     doc.selectionPath.points.push({ x, y });
   },
-    onLassoComplete: completeLassoSelection,
-   getCustomPaintTarget: () => aiMaskSessionController.getPaintTarget(),
-   getMaskEditTarget: () => maskEditTarget,
-   getQuickMaskCanvas: () => selectionController.getQuickMaskCanvas(),
+   onLassoComplete: completeLassoSelection,
+    getCustomPaintTarget: () => relightSessionController.getMaskPaintTarget() ?? aiMaskSessionController.getPaintTarget(),
+    getMaskEditTarget: () => maskEditTarget,
+    getQuickMaskCanvas: () => selectionController.getQuickMaskCanvas(),
   onCreateTextLayer: (x, y) => {
     const doc = getActiveDocument();
     if (!doc) return null;
@@ -439,9 +714,32 @@ const canvasPointer = createCanvasPointerController({
       textCanvasEditingController.beginEditingActiveTextLayer();
     }
   },
-  showToast,
-  log: debugLog,
-  getSelectionMaskTarget: () => aiMaskSessionController.getActiveChannelCanvas(),
+   showToast,
+   log: debugLog,
+   getSelectionMaskTarget: () => relightSessionController.getMaskCanvas() ?? aiMaskSessionController.getActiveChannelCanvas(),
+   getCustomPointerOverlayHandler: () => {
+     const doc = getActiveDocument();
+     if (!doc || !relightSessionController.isActive()) {
+       return null;
+     }
+     return {
+       hitTest: (docX, docY, scale) => {
+         const hit = relightSessionController.hitTestLight(docX, docY, scale);
+         if (!hit) {
+           return null;
+         }
+         return {
+           cursor: hit.handle === "direction" ? "crosshair" : "grab",
+           beginDrag: () => relightSessionController.beginLightDrag(hit.lightId, hit.handle),
+         };
+       },
+       dragTo: (docX, docY) => relightSessionController.updateLightDrag(docX, docY),
+        endDrag: () => relightSessionController.endLightDrag(),
+      };
+    },
+   handlePathPointerDown: (args) => handlePenPointerDown(args),
+   handlePathPointerMove: (args) => handlePenPointerMove(args),
+   handlePathPointerUp: (args) => handlePenPointerUp(args),
 });
 
 function getEditorContext(): CanvasRenderingContext2D {
@@ -490,6 +788,8 @@ const inspectorController = createInspectorController({
     maskEditTarget = layerId;
   },
   renderEditorState,
+  releaseActiveLayerClippingPath: handleReleaseClippingPath,
+  removeActiveLayerClippingPath: handleRemoveClippingPath,
   showToast,
   log: debugLog,
   openGradientEditorForText: gradientToolController.openGradientEditorForText,
@@ -523,7 +823,12 @@ canvasWorkspaceController = createCanvasWorkspaceController({
   getMarqueeSides: () => selectionController.getMarqueeSides(),
   getMarqueeModifiers,
   getQuickMaskOverlay: () => selectionController.getQuickMaskOverlay(),
-  getMaskOverlays: () => aiMaskSessionController.getMaskOverlays(),
+  getMaskOverlays: () => [
+    ...aiMaskSessionController.getMaskOverlays(),
+    ...relightSessionController.getMaskOverlays(),
+  ],
+  getRelightOverlay: () => relightSessionController.getOverlayState(),
+  getPathOverlay: () => getPenOverlayState(),
   renderShellState,
   renderEditorState,
   updateMarqueeModeFromModifiers,
@@ -632,6 +937,9 @@ async function switchTool(tool: ToolName) {
     if (!keepDraft) {
       commitTransformDraft();
     }
+  }
+  if (tool !== "pen" && pathEditorSession.openPathLayerId) {
+    finalizePenPath("cancelled");
   }
   await persistSettings({ ...settings, activeTool: tool });
   renderEditorState();
@@ -927,6 +1235,209 @@ function handleConvertToSmartObject() {
   renderEditorState();
 }
 
+function handleConvertShapeToPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer || layer.type !== "shape") {
+    showToast("Select a shape layer to convert", "error");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  const converted = convertShapeLayerToPathLayer(doc.layers, layer.id);
+  if (!converted || converted.type !== "path") {
+    showToast("Could not convert shape", "error");
+    return;
+  }
+  doc.activeLayerId = converted.id;
+  doc.selectedLayerIds = doc.selectedLayerIds.includes(converted.id) ? [...doc.selectedLayerIds] : [];
+  doc.dirty = true;
+  pushHistory(doc, `Converted '${converted.name}' to path`);
+  debugLog(`Converted shape layer '${converted.name}' to path`, "INFO");
+  showToast(`Converted '${converted.name}' to path`, "success");
+  renderEditorState();
+}
+
+function handleConvertPathToSelection() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer || layer.type !== "path") {
+    showToast("Select a path layer to convert", "error");
+    return;
+  }
+  const mask = rasterizePathLayerToSelectionMask(doc, layer);
+  if (!mask) {
+    showToast("Path has no filled selection area", "info");
+    return;
+  }
+  const bounds = maskBoundingRect(mask);
+  if (!bounds) {
+    showToast("Path has no filled selection area", "info");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  doc.selectionMask = mask;
+  doc.selectionRect = bounds;
+  doc.selectionShape = "rect";
+  doc.selectionPath = null;
+  doc.selectionInverted = false;
+  doc.dirty = true;
+  pushHistory(doc, `Converted '${layer.name}' to selection`);
+  debugLog(`Converted path layer '${layer.name}' to selection`, "INFO");
+  showToast(`Converted '${layer.name}' to selection`, "success");
+  renderEditorState();
+}
+
+function handleConvertSelectionToPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  if (!resolveEffectiveSelectionMask(doc)) {
+    showToast("Create a selection to convert", "error");
+    return;
+  }
+  const layer = convertSelectionToPathLayer(doc);
+  if (!layer) {
+    showToast("Could not convert selection", "error");
+    return;
+  }
+  debugLog(`Converted selection to path layer '${layer.name}'`, "INFO");
+  showToast(`Converted selection to path`, "success");
+  renderEditorState();
+}
+
+function handleApplyClippingPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const selection = getClippingPathApplicationSelection(doc);
+  if (!selection) {
+    showToast("Select one path layer and one clip-capable target layer", "error");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  const applied = applyPathLayerAsClippingPath(doc, selection.pathLayer.id, selection.targetLayer.id);
+  if (!applied) {
+    doc.undoStack.pop();
+    showToast("Could not apply clipping path", "error");
+    return;
+  }
+  doc.dirty = true;
+  pushHistory(doc, `Applied '${applied.pathLayer.name}' as clipping path to '${applied.targetLayer.name}'`);
+  showToast("Clipping path applied", "success");
+  renderEditorState();
+}
+
+function handleReleaseClippingPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer?.clippingPath) {
+    showToast("Select a layer with a clipping path", "error");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  const released = releaseLayerClippingPath(doc, layer.id);
+  if (!released) {
+    doc.undoStack.pop();
+    showToast("Could not release clipping path", "error");
+    return;
+  }
+  doc.dirty = true;
+  pushHistory(doc, `Released clipping path from '${layer.name}'`);
+  showToast("Clipping path released", "success");
+  renderEditorState();
+}
+
+function handleRemoveClippingPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer?.clippingPath) {
+    showToast("Select a layer with a clipping path", "error");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  if (!removeLayerClippingPath(layer)) {
+    doc.undoStack.pop();
+    showToast("Could not remove clipping path", "error");
+    return;
+  }
+  doc.dirty = true;
+  pushHistory(doc, `Removed clipping path from '${layer.name}'`);
+  showToast("Clipping path removed", "success");
+  renderEditorState();
+}
+
+function handleReleaseCompoundPath() {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer || layer.type !== "path") {
+    showToast("Select a path layer", "error");
+    return;
+  }
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  releaseCompoundPath(layer);
+  refreshLayerCanvas(layer);
+  doc.dirty = true;
+  pushHistory(doc, `Released compound path on '${layer.name}'`);
+  showToast("Compound path released", "success");
+  renderEditorState();
+}
+
+function handleSetPathSubPathOperation(operation: "add" | "subtract") {
+  const doc = getActiveDocument();
+  if (!doc) {
+    showToast("No document open", "error");
+    return;
+  }
+  const layer = getActiveLayer(doc);
+  if (!layer || layer.type !== "path") {
+    showToast("Select a path layer", "error");
+    return;
+  }
+  const targetIndex = layer.pathData.textOnPath?.subPathIndex ?? 0;
+  doc.undoStack.push(snapshotDocument(doc));
+  doc.redoStack = [];
+  if (!setPathSubPathOperation(layer, targetIndex, operation)) {
+    doc.undoStack.pop();
+    showToast("Select a valid subpath first", "error");
+    return;
+  }
+  refreshLayerCanvas(layer);
+  doc.dirty = true;
+  pushHistory(doc, `Set subpath ${targetIndex + 1} to ${operation}`);
+  showToast(`Subpath set to ${operation}`, "success");
+  renderEditorState();
+}
+
 function executeAlignment(kind: "left" | "right" | "top" | "bottom" | "center-h" | "center-v" | "distribute-h" | "distribute-v") {
   const doc = getActiveDocument();
   if (!doc) {
@@ -1002,6 +1513,14 @@ function registerEditorCommands() {
     openWarpModal: distortModalController.openWarpModal,
     openLiquifyModal: distortModalController.openLiquifyModal,
     handleAddAdjustmentLayer,
+    handleConvertShapeToPath,
+    handleConvertPathToSelection,
+    handleConvertSelectionToPath,
+    handleApplyClippingPath,
+    handleReleaseClippingPath,
+    handleRemoveClippingPath,
+    handleReleaseCompoundPath,
+    handleSetPathSubPathOperation,
     handleConvertToSmartObject,
     handleRasterizeLayer: inspectorController.handleRasterizeLayer,
     executeAlignment,
@@ -1048,6 +1567,7 @@ function registerEditorCommands() {
     runAiCloneObject: () => aiEditingController.cloneObject(),
     runAiMoveObject: () => aiEditingController.moveObject(),
     runAiHealing: () => aiEditingController.aiHealing(),
+    runAiRelight: () => aiEditingController.relight(),
     runAiReplaceRasterText: () => aiEditingController.replaceRasterText(),
     setTheme,
   }));
@@ -1154,16 +1674,34 @@ aiController = createAiController({
   log: debugLog,
 });
 
+relightWorkflowController = createRelightWorkflowController({
+  aiController,
+  renderEditorState,
+  showToast,
+  log: debugLog,
+  saveDebugImage: saveAiDebugImage,
+  getPrimaryProviderIdForFamily: (family) => settings.ai.routing[family].primaryProviderId,
+  getPreferredModelForFamily: (family) => settings.ai.routing[family].preferredModel.trim() || undefined,
+});
+
 aiEditingController = createAiEditingController({
   aiController,
   getActiveDocument,
   getActiveLayer,
+  hasActiveTransform: () => !!transformController.getDraft(),
+  commitActiveTransform: () => {
+    if (transformController.getDraft()) {
+      commitTransformDraft();
+    }
+  },
   renderCanvas,
   renderEditorState,
   showToast,
   log: debugLog,
   saveDebugImage: saveAiDebugImage,
   startAiMaskSession: (doc, config) => aiMaskSessionController.start(doc, config),
+  startRelightSession: (doc) => relightSessionController.start(doc),
+  relightWorkflowController,
   getPrimaryProviderIdForFamily: (family) => settings.ai.routing[family].primaryProviderId,
   getPreferredModelForFamily: (family) => settings.ai.routing[family].preferredModel.trim() || undefined,
 });

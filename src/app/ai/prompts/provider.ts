@@ -127,11 +127,27 @@ export function buildGuideSemanticsPrompt(guideMode: AiGuideMode | undefined): s
   }
 }
 
+export function buildStructuredInpaintingContextPrompt(
+  structuredContext: { mode: "relight"; payload: string } | undefined,
+): string {
+  if (!structuredContext) {
+    return "";
+  }
+
+  switch (structuredContext.mode) {
+    case "relight":
+      return ` You will also receive structured relight context as JSON. Use it as semantic edit guidance rather than literal geometry to render. The JSON describes the intended masked relight target, one or more user-placed light sources, their colour, intensity, optional direction, and the requested lighting mood. Preserve subject identity, composition, scene geometry, materials, and object structure while changing only the perceived lighting inside the editable target region. Do not add new objects, lamps, fixtures, flares, decals, or visible UI markers. Do not reinterpret the light handles as literal scene objects. Apply the lighting change credibly to the existing image content using the relight JSON as guidance. Structured relight context JSON: ${structuredContext.payload}`;
+    default:
+      return "";
+  }
+}
+
 // ── Inpainting prompt contract ──────────────────────────────────────────
 
 export function buildInpaintingPromptContract(args: {
   guideMode?: AiGuideMode;
   image: AiImageAsset;
+  structuredContext?: { mode: "relight"; payload: string };
 }): { systemPrompt: string; inputOrder: string } {
   const sizeGuidance = buildSizeGuidance(
     args.image.width,
@@ -145,6 +161,7 @@ export function buildInpaintingPromptContract(args: {
     return {
       systemPrompt: "You are an image editing assistant. You will receive a source image and a colour-coded guide mask." +
         buildGuideSemanticsPrompt(args.guideMode) +
+        buildStructuredInpaintingContextPrompt(args.structuredContext) +
         " Only modify pixels inside the guide-constrained editable region implied by the task, and preserve all other pixels exactly. Output only the edited image." +
         sizeGuidance,
       inputOrder: "Input order: 1) source image, 2) colour-coded guide mask.",
@@ -154,6 +171,7 @@ export function buildInpaintingPromptContract(args: {
   return {
     systemPrompt: "You are an image editing assistant. You will receive a source image and a binary edit mask image." +
       " The binary mask shows the region to edit: black pixels mark the area to modify, white pixels mark the area to keep unchanged. Generate a new version of the source image where only the masked region is modified according to the user's prompt. Preserve the unmasked areas exactly. Output only the edited image." +
+      buildStructuredInpaintingContextPrompt(args.structuredContext) +
       sizeGuidance,
     inputOrder: "Input order: 1) source image, 2) binary edit mask.",
   };

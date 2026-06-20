@@ -4,7 +4,7 @@ Start here for current work.
 
 ## Priority now
 
-- `P005` -> `backlog/epic-p005-ai-healing.md`
+- `P6` -> `backlog/epic-p006-general-path-and-bezier-system.md` - first-class path layers, cubic bezier editing, text on path, and path conversion foundations
 
 ## Shared requirements
 

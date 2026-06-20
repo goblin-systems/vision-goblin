@@ -1,4 +1,4 @@
-import { invertMask, isMaskEmpty, normalizeSelectionToMask } from "./selection";
+import { resolveEffectiveSelectionMask as resolveEffectiveSelectionMaskShared } from "./selection";
 import type { DocumentState, Layer } from "./types";
 
 export type FillGradientOperation = "fill" | "gradient";
@@ -23,14 +23,7 @@ const OPERATION_COPY: Record<FillGradientOperation, {
 };
 
 export function resolveEffectiveSelectionMask(doc: SelectionSource) {
-  const mask = normalizeSelectionToMask(doc.width, doc.height, doc.selectionRect, doc.selectionShape, doc.selectionPath, doc.selectionMask);
-  if (!mask) {
-    return null;
-  }
-  if (doc.selectionInverted) {
-    invertMask(mask);
-  }
-  return isMaskEmpty(mask) ? null : mask;
+  return resolveEffectiveSelectionMaskShared(doc);
 }
 
 export function getFillGradientSelectionRequiredMessage(operation: FillGradientOperation) {

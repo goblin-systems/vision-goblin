@@ -334,6 +334,19 @@ describe("buildInpaintingPromptContract", () => {
     expect(result.systemPrompt).toContain("1920x1080px");
     expect(result.systemPrompt).toContain("Preserve the original framing");
   });
+
+  it("includes structured relight context guidance when provided", () => {
+    const result = buildInpaintingPromptContract({
+      image: makeImageAsset(),
+      structuredContext: {
+        mode: "relight",
+        payload: '{"mode":"relight","lights":[{"id":"l1"}]}'
+      },
+    });
+
+    expect(result.systemPrompt).toContain("structured relight context as JSON");
+    expect(result.systemPrompt).toContain('Structured relight context JSON: {"mode":"relight","lights":[{"id":"l1"}]}');
+  });
 });
 
 // ── buildEnhancementPromptContract ──────────────────────────────────────

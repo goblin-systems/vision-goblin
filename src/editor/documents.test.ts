@@ -1,10 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { canDeleteLayer } from "./layers";
-import { buildTransformPreview, cloneDocument, cloneLayer, compositeDocumentOnto, createAdjustmentLayer, createBlankDocument, createLayerCanvas, createLayerThumb, createTextFillStyle, createTextLayer, deserializeDocument, extractRasterLayerContentCanvas, getRasterLayerContentBounds, getRasterLayerContentBoundsLocal, renderDocumentClipboardCanvas, renderTextLayer, resizeCanvasDocument, restoreDocumentFromSnapshot, serializeDocument, snapshotDocument } from "./documents";
+import { buildTransformPreview, cloneDocument, cloneLayer, compositeDocumentOnto, createAdjustmentLayer, createBlankDocument, createLayerCanvas, createLayerThumb, createPathLayer, createShapeLayer, createTextFillStyle, createTextLayer, deserializeDocument, drawLayerOnto, extractRasterLayerContentCanvas, getRasterLayerContentBounds, getRasterLayerContentBoundsLocal, renderDocumentClipboardCanvas, renderTextLayer, resizeCanvasDocument, restoreDocumentFromSnapshot, serializeDocument, snapshotDocument } from "./documents";
 import { getResizeOffset } from "./geometry";
 import type { LinearGradientFill, RadialGradientFill, SerializedDocument, SolidFill, TextFill, TextLayer, TransformDraft } from "./types";
 import { getTextFillColor } from "./types";
+import { createPathAnchor, createPathData, createPoint, createSubPath } from "./path";
+import { isPixelBackedLayer } from "./shapeHitTesting";
 import { installPixelCanvasMock, readPixel, setPixel } from "../test/pixelCanvasMock";
+
+function createRectPath(left: number, top: number, right: number, bottom: number) {
+  return createPathData([
+    createSubPath([
+      createPathAnchor(createPoint(left, top)),
+      createPathAnchor(createPoint(right, top)),
+      createPathAnchor(createPoint(right, bottom)),
+      createPathAnchor(createPoint(left, bottom)),
+    ], true),
+  ]);
+}
 
 // FontFace and document.fonts are not available in jsdom — mock them so
 // deserializeDocument can call registerCustomFont without errors.
@@ -51,6 +64,223 @@ describe("editor documents", () => {
     expect(clone.selectionInverted).toBe(true);
   });
 
+  it("creates, clones, serializes, and deserializes path layers", async () => {
+    const doc = createBlankDocument("Paths", 320, 240, 100, "transparent");
+    const pathLayer = createPathLayer(
+      "Blob",
+      createPathData([
+        createSubPath([
+          createPathAnchor(createPoint(24, 20), { outHandle: createPoint(92, 12) }),
+          createPathAnchor(createPoint(170, 90), { inHandle: createPoint(118, 118) }),
+          createPathAnchor(createPoint(52, 158)),
+        ], true),
+      ]),
+      {
+        fill: { color: "#ff6600" },
+        stroke: { color: "#113355", width: 8 },
+        textOnPath: {
+          text: "Ring words",
+          fontFamily: "Georgia",
+          fontSize: 28,
+          color: "#abcdef",
+          alignment: "center",
+          spacing: 3,
+          offset: 12,
+          subPathIndex: 0,
+          reversePath: true,
+          flipBaseline: true,
+          baselineOffset: 6,
+          trimStart: 4,
+          trimEnd: 8,
+        },
+      },
+    );
+    doc.layers.push(pathLayer);
+
+    expect(pathLayer.canvas.width).toBeGreaterThan(0);
+    expect(pathLayer.canvas.height).toBeGreaterThan(0);
+    expect(isPixelBackedLayer(pathLayer)).toBe(true);
+
+    const clone = cloneLayer(pathLayer);
+    expect(clone.type).toBe("path");
+    if (clone.type === "path") {
+      expect(clone.pathData).toEqual(pathLayer.pathData);
+      expect(clone.pathData).not.toBe(pathLayer.pathData);
+      expect(clone.pathData.path.subPaths[0]).not.toBe(pathLayer.pathData.path.subPaths[0]);
+    }
+
+    const serialized = serializeDocument(doc);
+    expect(serialized.layers[2]?.type).toBe("path");
+    expect(serialized.layers[2]?.pathData?.fill?.color).toBe("#ff6600");
+    expect(serialized.layers[2]?.pathData?.path.subPaths[0]?.operation).toBe("add");
+    expect(serialized.layers[2]?.pathData?.textOnPath).toMatchObject({
+      subPathIndex: 0,
+      reversePath: true,
+      flipBaseline: true,
+      baselineOffset: 6,
+      trimStart: 4,
+      trimEnd: 8,
+    });
+
+    const restored = await deserializeDocument(serialized, null);
+    const restoredLayer = restored.layers[2];
+    expect(restoredLayer.type).toBe("path");
+    if (restoredLayer.type === "path") {
+      expect(restoredLayer.pathData).toEqual(pathLayer.pathData);
+      expect(restoredLayer.canvas.width).toBeGreaterThan(0);
+      expect(restoredLayer.canvas.height).toBeGreaterThan(0);
+      expect(restoredLayer.fillColor).toBe("#ff6600");
+      expect(restoredLayer.pathData.textOnPath).toMatchObject({
+        subPathIndex: 0,
+        reversePath: true,
+        flipBaseline: true,
+        baselineOffset: 6,
+        trimStart: 4,
+        trimEnd: 8,
+      });
+    }
+  });
+
+  it("clones and round-trips clipping paths on non-path layers", async () => {
+    const doc = createBlankDocument("Clip", 120, 90, 100, "transparent");
+    const target = createTextLayer("Title", 8, 12, { text: "Clip me" });
+    target.clippingPath = createRectPath(10, 15, 70, 55);
+    doc.layers.push(target);
+
+    const clone = cloneLayer(target);
+    expect(clone.clippingPath).toEqual(target.clippingPath);
+    expect(clone.clippingPath).not.toBe(target.clippingPath);
+
+    const serialized = serializeDocument(doc);
+    expect(serialized.layers[2]?.clippingPath?.subPaths).toHaveLength(1);
+
+    const restored = await deserializeDocument(serialized, null);
+    expect(restored.layers[2]?.clippingPath).toEqual(target.clippingPath);
+  });
+
+  it("clips layer content before rendering effects", () => {
+    installPixelCanvasMock();
+    const layer = createBlankDocument("Clip", 80, 80, 100, "transparent").layers[1];
+    setPixel(layer.canvas, 5, 5, { r: 255, g: 0, b: 0, a: 255 });
+    setPixel(layer.canvas, 25, 25, { r: 255, g: 0, b: 0, a: 255 });
+    layer.sourceCanvas = document.createElement("canvas");
+    layer.sourceCanvas.width = layer.canvas.width;
+    layer.sourceCanvas.height = layer.canvas.height;
+    layer.sourceCanvas.getContext("2d")?.drawImage(layer.canvas, 0, 0);
+    layer.clippingPath = createRectPath(20, 20, 40, 40);
+
+    const output = createLayerCanvas(80, 80);
+    const outputCtx = output.getContext("2d")!;
+    drawLayerOnto(outputCtx, layer, 0, 0);
+
+    expect(readPixel(output, 5, 5).a).toBe(0);
+    expect(readPixel(output, 25, 25).a).toBeGreaterThan(0);
+  });
+
+  it("backward-compatible deserialization defaults new text-on-path fields when missing", async () => {
+    const doc = createBlankDocument("Paths", 160, 120, 100, "transparent");
+    const pathLayer = createPathLayer(
+      "Path",
+      createPathData([
+        createSubPath([
+          createPathAnchor(createPoint(10, 10)),
+          createPathAnchor(createPoint(110, 10)),
+        ]),
+      ]),
+      {
+        textOnPath: {
+          text: "Legacy",
+          fontFamily: "Georgia",
+          fontSize: 20,
+          color: "#ffffff",
+          alignment: "start",
+          spacing: 0,
+          offset: 5,
+        },
+      },
+    );
+    doc.layers.push(pathLayer);
+    const serialized = serializeDocument(doc);
+    if (serialized.layers[2]?.pathData?.textOnPath) {
+      delete serialized.layers[2].pathData!.textOnPath!.subPathIndex;
+      delete serialized.layers[2].pathData!.textOnPath!.reversePath;
+      delete serialized.layers[2].pathData!.textOnPath!.flipBaseline;
+      delete serialized.layers[2].pathData!.textOnPath!.baselineOffset;
+      delete serialized.layers[2].pathData!.textOnPath!.trimStart;
+      delete serialized.layers[2].pathData!.textOnPath!.trimEnd;
+    }
+
+    const restored = await deserializeDocument(serialized, null);
+    const restoredLayer = restored.layers[2];
+
+    expect(restoredLayer.type).toBe("path");
+    if (restoredLayer.type === "path") {
+      expect(restoredLayer.pathData.textOnPath).toEqual({
+        text: "Legacy",
+        fontFamily: "Georgia",
+        fontSize: 20,
+        color: "#ffffff",
+        alignment: "start",
+        spacing: 0,
+        offset: 5,
+        subPathIndex: null,
+        reversePath: false,
+        flipBaseline: false,
+        baselineOffset: 0,
+        trimStart: 0,
+        trimEnd: 0,
+      });
+    }
+  });
+
+  it("backward-compatible deserialization defaults missing subpath operation to add", async () => {
+    const doc = createBlankDocument("Paths", 160, 120, 100, "transparent");
+    const pathLayer = createPathLayer(
+      "Path",
+      createPathData([
+        createSubPath([
+          createPathAnchor(createPoint(10, 10)),
+          createPathAnchor(createPoint(110, 10)),
+          createPathAnchor(createPoint(110, 60)),
+        ], true),
+      ]),
+    );
+    doc.layers.push(pathLayer);
+    const serialized = serializeDocument(doc);
+    delete (serialized.layers[2]!.pathData!.path.subPaths[0] as { operation?: string }).operation;
+
+    const restored = await deserializeDocument(serialized, null);
+    expect(restored.layers[2].type).toBe("path");
+    if (restored.layers[2].type === "path") {
+      expect(restored.layers[2].pathData.path.subPaths[0]?.operation).toBe("add");
+    }
+  });
+
+  it("repositions path geometry when the document canvas is resized", () => {
+    const doc = createBlankDocument("Resize Paths", 100, 80, 100, "transparent");
+    const pathLayer = createPathLayer(
+      "Path",
+      createPathData([
+        createSubPath([
+          createPathAnchor(createPoint(10, 10)),
+          createPathAnchor(createPoint(40, 10)),
+          createPathAnchor(createPoint(40, 40)),
+        ], true),
+      ]),
+    );
+    doc.layers.push(pathLayer);
+
+    resizeCanvasDocument(doc, 140, 120, { x: 12, y: 18 });
+
+    const resizedLayer = doc.layers[2];
+    expect(resizedLayer.type).toBe("path");
+    if (resizedLayer.type === "path") {
+      expect(resizedLayer.pathData.path.subPaths[0]?.anchors[0]?.position).toEqual({ x: 22, y: 28 });
+      expect(resizedLayer.x).toBeLessThanOrEqual(22);
+      expect(resizedLayer.y).toBeLessThanOrEqual(28);
+    }
+  });
+
   it("resizes document canvases using the provided offset", () => {
     const doc = createBlankDocument("Untitled", 100, 80, 100);
     const offset = getResizeOffset("center", 100, 80, 140, 120);
@@ -77,6 +307,57 @@ describe("editor documents", () => {
     const thumb = createLayerThumb(layer);
     expect(thumb.width).toBe(28);
     expect(thumb.height).toBe(28);
+  });
+
+  it("draws path layers from a higher-resolution vector source at high scale", () => {
+    const layer = createPathLayer(
+      "Blob",
+      createPathData([
+        createSubPath([
+          createPathAnchor(createPoint(24, 20), { outHandle: createPoint(92, 12) }),
+          createPathAnchor(createPoint(170, 90), { inHandle: createPoint(118, 118) }),
+          createPathAnchor(createPoint(52, 158)),
+        ], true),
+      ]),
+      {
+        fill: { color: "#ff6600" },
+        stroke: { color: "#113355", width: 8 },
+      },
+    );
+    const ctx = createLayerCanvas(640, 480).getContext("2d")!;
+    const drawImageMock = vi.mocked(ctx.drawImage);
+    drawImageMock.mockClear();
+    (ctx as any).getTransform = vi.fn(() => ({ a: 4, b: 0, c: 0, d: 4 }));
+
+    drawLayerOnto(ctx, layer);
+
+    const firstCall = drawImageMock.mock.calls[0]!;
+    const source = firstCall[0] as HTMLCanvasElement;
+    const width = firstCall[3] as number;
+    const height = firstCall[4] as number;
+    expect(source.width).toBe(layer.canvas.width * 4);
+    expect(source.height).toBe(layer.canvas.height * 4);
+    expect(width).toBe(layer.canvas.width);
+    expect(height).toBe(layer.canvas.height);
+  });
+
+  it("draws shape layers from a higher-resolution vector source at high scale", () => {
+    const layer = createShapeLayer("Badge", "ellipse", 24, 18);
+    const ctx = createLayerCanvas(640, 480).getContext("2d")!;
+    const drawImageMock = vi.mocked(ctx.drawImage);
+    drawImageMock.mockClear();
+    (ctx as any).getTransform = vi.fn(() => ({ a: 3, b: 0, c: 0, d: 3 }));
+
+    drawLayerOnto(ctx, layer);
+
+    const firstCall = drawImageMock.mock.calls[0]!;
+    const source = firstCall[0] as HTMLCanvasElement;
+    const width = firstCall[3] as number;
+    const height = firstCall[4] as number;
+    expect(source.width).toBe(layer.canvas.width * 3);
+    expect(source.height).toBe(layer.canvas.height * 3);
+    expect(width).toBe(layer.canvas.width);
+    expect(height).toBe(layer.canvas.height);
   });
 
   it("serializes AI provenance on layers", () => {

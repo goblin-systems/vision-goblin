@@ -9,6 +9,7 @@ import { SHAPE_NAMES, type SelectionMode } from "../editor/selection";
 import type { TransformMode } from "../editor/transformController";
 import type { UiTheme } from "./theme";
 import { decorateSelectionModeButtons } from "./selectionModeButtons";
+import { getClippingPathApplicationSelection } from "../editor/layers";
 
 const TOOL_COPY: Record<ActiveTool, string> = {
   move: "Move tool active. Drag the current layer to reposition it on the canvas.",
@@ -23,6 +24,7 @@ const TOOL_COPY: Record<ActiveTool, string> = {
   smudge: "Smudge tool active. Drag to smudge pixels on the active layer.",
   "clone-stamp": "Clone stamp active. Alt-click to set source, then paint to clone pixels.",
   "healing-brush": "Healing brush active. Paint over dust and blemishes to blend nearby tone and texture.",
+  pen: "Pen tool active. Click to place anchors, drag for bezier handles, Enter or Escape to finish.",
   text: "Text tool active. Click for point text or drag to create wrapped box text.",
   shape: "Shape tool active. Click or drag to create an editable shape layer.",
   lasso: "Lasso tool active. Draw a freehand selection path around the area you want.",
@@ -42,6 +44,7 @@ export const KEYBINDING_LABELS: Record<string, string> = {
   "tool-eyedropper": "Eyedropper tool",
   "tool-smudge": "Smudge tool",
   "tool-clone-stamp": "Clone stamp tool",
+  "tool-pen": "Pen tool",
   "tool-lasso": "Lasso tool",
   "tool-polygon-lasso": "Polygon lasso tool",
   "tool-magic-wand": "Magic wand tool",
@@ -74,6 +77,7 @@ const EMPTY_DOC_DISABLED_NAV_IDS = [
   "select-all-nav",
   "deselect-nav",
   "invert-selection-nav",
+  "path-to-selection-nav",
   "brightness-contrast-nav",
   "hue-saturation-nav",
   "lut-nav",
@@ -94,8 +98,15 @@ const EMPTY_DOC_DISABLED_NAV_IDS = [
   "add-adj-curves-nav",
   "add-adj-color-balance-nav",
   "add-adj-gradient-map-nav",
+  "convert-shape-to-path-nav",
   "convert-to-smart-object-nav",
   "rasterize-layer-nav",
+  "apply-clipping-path-nav",
+  "release-clipping-path-nav",
+  "remove-clipping-path-nav",
+  "path-subpath-add-nav",
+  "path-subpath-subtract-nav",
+  "release-compound-path-nav",
   "align-left-nav",
   "align-right-nav",
   "align-top-nav",
@@ -109,6 +120,7 @@ const EMPTY_DOC_DISABLED_NAV_IDS = [
   "refine-edge-nav",
   "quick-mask-nav",
   "ai-healing-nav",
+  "ai-relight-nav",
   "ai-replace-raster-text-nav",
 ] as const;
 
@@ -193,6 +205,8 @@ export function getCanvasFloatingChipText(params: {
       return "Paint across small defects to blend nearby tone and texture.";
     case "text":
       return "Click for point text or drag for box text.";
+    case "pen":
+      return "Click to place anchors, drag for curves, click the first point to close.";
     case "shape":
       return `Click or drag to create a ${params.activeShapeKind}.`;
     default:
@@ -235,6 +249,10 @@ export function buildWorkspaceShellState(params: BuildWorkspaceShellStateParams)
 
   const canWarp = activeLayer?.type === "raster";
   const canRasterize = !!activeLayer && activeLayer.type !== "raster" && activeLayer.type !== "adjustment" && !activeLayer.isBackground;
+  const activePathLayer = activeLayer?.type === "path" && !activeLayer.isBackground ? activeLayer : null;
+  const canApplyClippingPath = !!getClippingPathApplicationSelection(doc);
+  const hasClippingPath = !!activeLayer?.clippingPath;
+  const hasCompoundPath = !!activePathLayer?.pathData.path.subPaths.some((subPath) => subPath.operation === "subtract");
   const navDisabled: Record<string, boolean> = {
     "duplicate-document-nav": false,
     "save-project-nav": false,
@@ -246,6 +264,7 @@ export function buildWorkspaceShellState(params: BuildWorkspaceShellStateParams)
     "select-all-nav": false,
     "deselect-nav": !doc.selectionRect,
     "invert-selection-nav": false,
+    "path-to-selection-nav": !activePathLayer,
     "brightness-contrast-nav": false,
     "hue-saturation-nav": false,
     "lut-nav": false,
@@ -266,8 +285,15 @@ export function buildWorkspaceShellState(params: BuildWorkspaceShellStateParams)
     "add-adj-curves-nav": false,
     "add-adj-color-balance-nav": false,
     "add-adj-gradient-map-nav": false,
+    "convert-shape-to-path-nav": activeLayer?.type !== "shape" || !!activeLayer.isBackground,
     "convert-to-smart-object-nav": !(activeLayer?.type === "raster" && !activeLayer.isBackground),
     "rasterize-layer-nav": !canRasterize,
+    "apply-clipping-path-nav": !canApplyClippingPath,
+    "release-clipping-path-nav": !hasClippingPath,
+    "remove-clipping-path-nav": !hasClippingPath,
+    "path-subpath-add-nav": !activePathLayer,
+    "path-subpath-subtract-nav": !activePathLayer,
+    "release-compound-path-nav": !hasCompoundPath,
     "align-left-nav": false,
     "align-right-nav": false,
     "align-top-nav": false,
@@ -281,6 +307,7 @@ export function buildWorkspaceShellState(params: BuildWorkspaceShellStateParams)
     "refine-edge-nav": !doc.selectionMask,
     "quick-mask-nav": false,
     "ai-healing-nav": false,
+    "ai-relight-nav": false,
     "ai-replace-raster-text-nav": false,
   };
   return {

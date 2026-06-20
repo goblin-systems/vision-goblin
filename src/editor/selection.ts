@@ -57,6 +57,22 @@ export function normalizeSelectionToMask(
   return mask;
 }
 
+type EffectiveSelectionSource = Pick<
+  import("./types").DocumentState,
+  "width" | "height" | "selectionRect" | "selectionShape" | "selectionPath" | "selectionMask" | "selectionInverted"
+>;
+
+export function resolveEffectiveSelectionMask(doc: EffectiveSelectionSource) {
+  const mask = normalizeSelectionToMask(doc.width, doc.height, doc.selectionRect, doc.selectionShape, doc.selectionPath, doc.selectionMask);
+  if (!mask) {
+    return null;
+  }
+  if (doc.selectionInverted) {
+    invertMask(mask);
+  }
+  return isMaskEmpty(mask) ? null : mask;
+}
+
 export function transformMaskInDocumentSpace(
   mask: HTMLCanvasElement,
   width: number,

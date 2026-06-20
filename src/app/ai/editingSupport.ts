@@ -521,6 +521,11 @@ export function buildInpaintingTask(
   mode: NonNullable<AiInpaintingTask["options"]>["mode"],
   options: {
     guideMode?: AiGuideMode;
+    structuredContext?: AiInpaintingTask["options"] extends infer T
+      ? T extends { structuredContext?: infer TStructuredContext }
+        ? TStructuredContext
+        : never
+      : never;
   } = {},
 ): AiInpaintingTask {
   return {
@@ -528,7 +533,7 @@ export function buildInpaintingTask(
     family: "inpainting",
     prompt,
     input: { image, mask },
-    options: { mode, guideMode: options.guideMode },
+    options: { mode, guideMode: options.guideMode, structuredContext: options.structuredContext },
   };
 }
 
@@ -636,7 +641,12 @@ export function getJsonArtifact(result: AiTaskSuccess, role?: AiJsonArtifact["ro
   return result.artifacts.find((artifact): artifact is AiJsonArtifact => artifact.kind === "json" && (role ? artifact.role === role : true)) ?? null;
 }
 
-export function buildAiProvenance(result: AiTaskSuccess, operation: string, prompt?: string): AiProvenanceRecord {
+export function buildAiProvenance(
+  result: AiTaskSuccess,
+  operation: string,
+  prompt?: string,
+  metadata?: Record<string, string>,
+): AiProvenanceRecord {
   return {
     providerId: result.providerId,
     model: result.model,
@@ -644,6 +654,7 @@ export function buildAiProvenance(result: AiTaskSuccess, operation: string, prom
     family: result.family,
     operation,
     prompt,
+    metadata,
     warnings: [...result.warnings],
     createdAt: new Date().toISOString(),
   };

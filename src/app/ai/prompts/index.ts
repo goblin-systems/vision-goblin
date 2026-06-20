@@ -24,4 +24,8 @@ export {
   buildThumbnailTextOverlayPrompt,
 } from "./editing";
 
+export {
+  buildRelightPrompt,
+} from "../relight/request";
+
 export { buildStructuredTextReconstructionPrompt } from "./textReconstruction";

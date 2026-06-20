@@ -396,6 +396,94 @@ describe("canvasWorkspaceController helpers", () => {
     }));
   });
 
+  it("passes relight overlay state through to the renderer", () => {
+    const doc = makeNewDocument("Doc", 120, 80, 100, "transparent");
+    const canvasWrap = document.createElement("div");
+    const editorCanvas = document.createElement("canvas");
+
+    const controller = createCanvasWorkspaceController({
+      canvasWrap,
+      editorCanvas,
+      getEditorContext: () => editorCanvas.getContext("2d")!,
+      getSettings: () => ({ ...getDefaultSettings(), activeTool: "brush", snapEnabled: true, showGrid: false, gridSize: 16 }),
+      getActiveDocument: () => doc,
+      getActiveLayer: (activeDoc) => activeDoc.layers[0] ?? null,
+      getBrushState: () => ({ brushSize: 24, brushOpacity: 1, activeColour: "#000000", healingSampleSpread: 2.4, healingBlend: 0.8 }),
+      adjustBrushSize: vi.fn((delta: number) => 24 + delta),
+      getPointerState: () => ({
+        mode: "none",
+        lastDocX: 0,
+        lastDocY: 0,
+        startDocX: 0,
+        startDocY: 0,
+        startClientX: 0,
+        startClientY: 0,
+        startLayerX: 0,
+        startLayerY: 0,
+        startPanX: 0,
+        startPanY: 0,
+        startSelectionRect: null,
+        startSelectionInverted: false,
+        transformHandle: null,
+        startLayerWidth: 0,
+        startLayerHeight: 0,
+        startScaleX: 1,
+        startScaleY: 1,
+        startCenterX: 0,
+        startCenterY: 0,
+        startPivotX: 0,
+        startPivotY: 0,
+        startRotateDeg: 0,
+        startSkewXDeg: 0,
+        startSkewYDeg: 0,
+        startTextBoxWidth: 0,
+        startTextBoxHeight: 0,
+        cloneOffsetX: 0,
+        cloneOffsetY: 0,
+        creationLayerId: null,
+      }),
+      getTransformDraft: () => null,
+      getEffectiveMarqueeMode: () => "replace",
+      getMarqueeSides: () => 4,
+      getMarqueeModifiers: () => ({ rotate: false, perfect: false }),
+      getQuickMaskOverlay: () => null,
+      getMaskOverlays: () => [],
+      getRelightOverlay: () => ({
+        lights: [{
+          id: "light-1",
+          x: 60,
+          y: 20,
+          color: "#ffeeaa",
+          intensity: 80,
+          direction: { x: 0.4, y: 0.6 },
+          selected: true,
+        }],
+        activeHandle: "position",
+      }),
+      renderShellState: vi.fn(),
+      renderEditorState: vi.fn(),
+      updateMarqueeModeFromModifiers: vi.fn(),
+      captureSelectionMode: vi.fn(),
+      canvasPointer: {
+        handlePointerDown: vi.fn(),
+        handlePointerMove: vi.fn(),
+        handlePointerUp: vi.fn(),
+      },
+      resetView: vi.fn(),
+      showToast: vi.fn(),
+      log: vi.fn(),
+    });
+
+    controller.renderCanvas();
+
+    expect(renderCanvasView).toHaveBeenLastCalledWith(expect.objectContaining({
+      relightOverlay: expect.objectContaining({
+        lights: [expect.objectContaining({ id: "light-1", selected: true })],
+        activeHandle: "position",
+      }),
+    }));
+  });
+
   it("uses Alt+wheel to resize the brush for smudge instead of zooming", () => {
     const doc = makeNewDocument("Doc", 200, 120, 100, "transparent");
     const canvasWrap = document.createElement("div");

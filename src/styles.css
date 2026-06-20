@@ -1976,6 +1976,36 @@ button svg {
   flex-wrap: wrap;
 }
 
+.ai-relight-panel__body {
+  gap: var(--space-4);
+}
+
+.ai-relight-panel__prompt {
+  min-height: 84px;
+  resize: vertical;
+}
+
+.ai-relight-panel__lights-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.ai-relight-panel__light-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.ai-relight-panel__light-grid {
+  gap: var(--space-3);
+}
+
+.ai-relight-panel__hint {
+  margin: 0;
+}
+
 .ai-mask-panel__tool-buttons .icon-btn.is-active,
 .ai-mask-panel__mode-buttons .secondary-btn.is-active {
   border-color: rgba(255, 255, 255, 0.56);

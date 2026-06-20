@@ -70,6 +70,12 @@ export interface EditorInteractionControllerDeps {
   isAiMaskSessionActive?: () => boolean;
   completeAiMaskSession?: () => void;
   cancelAiMaskSession?: () => void;
+  isRelightSessionActive?: () => boolean;
+  completeRelightSession?: () => void;
+  cancelRelightSession?: () => void;
+  isPenPathOpen?: () => boolean;
+  finalizePenPath?: () => boolean;
+  deleteSelectedPenPoint?: () => boolean;
   showToast: (message: string, variant?: "success" | "error" | "info") => void;
   log: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
 }
@@ -168,6 +174,12 @@ export function createEditorInteractionController(deps: EditorInteractionControl
         return;
       }
 
+      if (deps.isRelightSessionActive?.() && event.key === "Enter") {
+        event.preventDefault();
+        deps.completeRelightSession?.();
+        return;
+      }
+
       if (deps.isAiMaskSessionActive?.() && event.key === "Enter") {
         event.preventDefault();
         deps.completeAiMaskSession?.();
@@ -177,6 +189,12 @@ export function createEditorInteractionController(deps: EditorInteractionControl
       if (event.key === "Enter" && deps.getTransformDraft()) {
         event.preventDefault();
         deps.commitTransformDraft();
+        return;
+      }
+
+       if (event.key === "Enter" && deps.isPenPathOpen?.()) {
+        event.preventDefault();
+        deps.finalizePenPath?.();
         return;
       }
 
@@ -190,6 +208,11 @@ export function createEditorInteractionController(deps: EditorInteractionControl
       }
 
       if (event.key === "Escape") {
+        if (deps.isRelightSessionActive?.()) {
+          event.preventDefault();
+          deps.cancelRelightSession?.();
+          return;
+        }
         if (deps.isAiMaskSessionActive?.()) {
           event.preventDefault();
           deps.cancelAiMaskSession?.();
@@ -198,6 +221,11 @@ export function createEditorInteractionController(deps: EditorInteractionControl
         if (deps.getTransformDraft()) {
           event.preventDefault();
           deps.cancelTransformDraft();
+          return;
+        }
+        if (deps.isPenPathOpen?.()) {
+          event.preventDefault();
+          deps.finalizePenPath?.();
           return;
         }
         const activeDoc = deps.getActiveDocument();
@@ -218,6 +246,10 @@ export function createEditorInteractionController(deps: EditorInteractionControl
       }
 
       if (event.key === "Delete" || event.key === "Backspace") {
+        if (deps.deleteSelectedPenPoint?.()) {
+          event.preventDefault();
+          return;
+        }
         const activeDoc = deps.getActiveDocument();
         if (activeDoc?.selectionRect) {
           event.preventDefault();

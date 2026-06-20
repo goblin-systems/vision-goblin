@@ -142,6 +142,10 @@
                 <span class="nav-option-label">Invert selection</span>
                 <span class="nav-option-shortcut">Ctrl+Shift+I</span>
               </button>
+              <button id="path-to-selection-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="path-to-selection">
+                <span class="nav-option-icon"><i data-lucide="scan-search"></i></span>
+                <span class="nav-option-label">Path to Selection</span>
+              </button>
               <div class="nav-divider"></div>
               <button id="color-range-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="color-range">
                 <span class="nav-option-icon"><i data-lucide="pipette"></i></span>
@@ -251,6 +255,10 @@
                 <span class="nav-option-label">Gradient Map</span>
               </button>
               <hr class="nav-divider" />
+              <button id="convert-shape-to-path-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="convert-shape-to-path">
+                <span class="nav-option-icon"><i data-lucide="pen-tool"></i></span>
+                <span class="nav-option-label">Convert Shape to Path</span>
+              </button>
               <button id="convert-to-smart-object-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="convert-to-smart-object">
                 <span class="nav-option-icon"><i data-lucide="package"></i></span>
                 <span class="nav-option-label">Convert to Smart Object</span>
@@ -258,6 +266,31 @@
               <button id="rasterize-layer-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="rasterize-layer">
                 <span class="nav-option-icon"><i data-lucide="image"></i></span>
                 <span class="nav-option-label">Rasterize Layer</span>
+              </button>
+              <hr class="nav-divider" />
+              <button id="apply-clipping-path-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="apply-clipping-path">
+                <span class="nav-option-icon"><i data-lucide="square-dashed"></i></span>
+                <span class="nav-option-label">Apply Clipping Path</span>
+              </button>
+              <button id="release-clipping-path-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="release-clipping-path">
+                <span class="nav-option-icon"><i data-lucide="scissors"></i></span>
+                <span class="nav-option-label">Release Clipping Path</span>
+              </button>
+              <button id="remove-clipping-path-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="remove-clipping-path">
+                <span class="nav-option-icon"><i data-lucide="trash-2"></i></span>
+                <span class="nav-option-label">Remove Clipping Path</span>
+              </button>
+              <button id="path-subpath-add-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="path-subpath-add">
+                <span class="nav-option-icon"><i data-lucide="plus"></i></span>
+                <span class="nav-option-label">Set Subpath Add</span>
+              </button>
+              <button id="path-subpath-subtract-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="path-subpath-subtract">
+                <span class="nav-option-icon"><i data-lucide="minus"></i></span>
+                <span class="nav-option-label">Set Subpath Subtract</span>
+              </button>
+              <button id="release-compound-path-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="release-compound-path">
+                <span class="nav-option-icon"><i data-lucide="pen-tool"></i></span>
+                <span class="nav-option-label">Release Compound Path</span>
               </button>
               <hr class="nav-divider" />
               <button id="align-left-nav" class="nav-option nav-option--disabled" type="button" data-nav-id="align-left">
@@ -393,14 +426,18 @@
                   <span class="nav-option-icon"><i data-lucide="move-right"></i></span>
                   <span class="nav-option-label">Move Object</span>
                 </button>
-                <button id="ai-healing-nav" class="nav-option" type="button" data-nav-id="ai-healing">
-                  <span class="nav-option-icon"><i data-lucide="bandage"></i></span>
-                  <span class="nav-option-label">Healing</span>
-                </button>
-                <button id="ai-replace-raster-text-nav" class="nav-option" type="button" data-nav-id="ai-replace-raster-text">
-                  <span class="nav-option-icon"><i data-lucide="type"></i></span>
-                  <span class="nav-option-label">Replace Raster Text</span>
-                </button>
+                 <button id="ai-healing-nav" class="nav-option" type="button" data-nav-id="ai-healing">
+                   <span class="nav-option-icon"><i data-lucide="bandage"></i></span>
+                   <span class="nav-option-label">Healing</span>
+                 </button>
+                 <button id="ai-relight-nav" class="nav-option" type="button" data-nav-id="ai-relight">
+                   <span class="nav-option-icon"><i data-lucide="sun"></i></span>
+                   <span class="nav-option-label">Relight</span>
+                 </button>
+                 <button id="ai-replace-raster-text-nav" class="nav-option" type="button" data-nav-id="ai-replace-raster-text">
+                   <span class="nav-option-icon"><i data-lucide="type"></i></span>
+                   <span class="nav-option-label">Replace Raster Text</span>
+                 </button>
                <div class="nav-divider"></div>
               <button class="nav-option" type="button" data-nav-id="ai-auto-enhance">
                 <span class="nav-option-icon"><i data-lucide="sparkles"></i></span>
@@ -560,6 +597,9 @@
                 </button>
                 <button class="icon-btn icon-btn-lg tool-btn" type="button" data-tool="healing-brush" aria-label="Healing Brush tool" title="Healing Brush tool">
                   <i data-lucide="sparkles"></i>
+                </button>
+                <button class="icon-btn icon-btn-lg tool-btn" type="button" data-tool="pen" aria-label="Pen tool" title="Pen tool">
+                  <i data-lucide="pen-tool"></i>
                 </button>
                 <button class="icon-btn icon-btn-lg tool-btn" type="button" data-tool="text" aria-label="Text tool" title="Text tool">
                   <i data-lucide="type"></i>
@@ -777,6 +817,61 @@
                   <label class="field-block"><span>Corner radius</span><input id="shape-corner-radius-input" type="number" min="0" value="18" /></label>
                 </div>
               </div>
+              <div id="path-inspector" class="mini-panel" hidden>
+                <div class="pane-heading-row">
+                  <h4>Path</h4>
+                  <span class="badge info">vector</span>
+                </div>
+                <div class="toolbar-toggle-row">
+                  <label class="checkbox-label"><input id="path-fill-enabled-input" type="checkbox" checked /><span>Fill enabled</span></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Fill color</span><input id="path-fill-input" type="color" value="#4ade80" /></label>
+                  <label class="field-block"><span>Fill rule</span><select id="path-fill-rule-select"><option value="nonzero">Non-zero</option><option value="evenodd">Even-odd</option></select></label>
+                  <label class="field-block"><span>Active subpath</span><input id="path-subpath-index-input" type="number" min="0" step="1" value="0" /></label>
+                  <label class="field-block"><span>Operation</span><select id="path-subpath-operation-select"><option value="add">Add</option><option value="subtract">Subtract</option></select></label>
+                </div>
+                <div class="toolbar-toggle-row">
+                  <label class="checkbox-label"><input id="path-stroke-enabled-input" type="checkbox" /><span>Stroke enabled</span></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Stroke color</span><input id="path-stroke-input" type="color" value="#f8fafc" /></label>
+                  <label class="field-block"><span>Stroke width</span><input id="path-stroke-width-input" type="number" min="0" step="0.5" value="0" /></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Line cap</span><select id="path-stroke-line-cap-select"><option value="butt">Butt</option><option value="round">Round</option><option value="square">Square</option></select></label>
+                  <label class="field-block"><span>Line join</span><select id="path-stroke-line-join-select"><option value="miter">Miter</option><option value="round">Round</option><option value="bevel">Bevel</option></select></label>
+                </div>
+                <hr class="nav-divider" />
+                <div class="toolbar-toggle-row">
+                  <label class="checkbox-label"><input id="path-text-enabled-input" type="checkbox" /><span>Text on path</span></label>
+                </div>
+                <label class="field-block"><span>Text</span><textarea id="path-text-input" rows="3" placeholder="Type on this path"></textarea></label>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Font family</span><input id="path-text-font-family-input" type="text" value="Georgia" /></label>
+                  <label class="field-block"><span>Font size</span><input id="path-text-font-size-input" type="number" min="8" value="48" /></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Text color</span><input id="path-text-color-input" type="color" value="#f8fafc" /></label>
+                  <label class="field-block"><span>Alignment</span><select id="path-text-alignment-select"><option value="start">Start</option><option value="center">Center</option><option value="end">End</option></select></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Subpath index</span><input id="path-text-subpath-index-input" type="number" min="0" step="1" placeholder="Auto" /></label>
+                  <label class="field-block"><span>Baseline offset</span><input id="path-text-baseline-offset-input" type="number" step="0.5" value="0" /></label>
+                </div>
+                <div class="toolbar-toggle-row">
+                  <label class="checkbox-label"><input id="path-text-reverse-path-input" type="checkbox" /><span>Reverse path</span></label>
+                  <label class="checkbox-label"><input id="path-text-flip-baseline-input" type="checkbox" /><span>Flip baseline</span></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Offset</span><input id="path-text-offset-input" type="number" step="1" value="0" /></label>
+                  <label class="field-block"><span>Spacing</span><input id="path-text-spacing-input" type="number" step="0.5" value="0" /></label>
+                </div>
+                <div class="inline-control-grid">
+                  <label class="field-block"><span>Trim start</span><input id="path-text-trim-start-input" type="number" min="0" step="0.5" value="0" /></label>
+                  <label class="field-block"><span>Trim end</span><input id="path-text-trim-end-input" type="number" min="0" step="0.5" value="0" /></label>
+                </div>
+              </div>
               <div id="adjustment-inspector" class="mini-panel" hidden>
                 <div class="pane-heading-row">
                   <h4>Adjustment</h4>
@@ -859,6 +954,17 @@
                 <div class="inline-control-grid" style="gap:4px; margin-top:6px">
                   <button id="so-rasterize-btn" type="button" class="btn btn-sm">Rasterize</button>
                   <button id="so-replace-btn" type="button" class="btn btn-sm">Replace Source</button>
+                </div>
+              </div>
+              <div id="clipping-inspector" class="mini-panel" hidden>
+                <div class="pane-heading-row">
+                  <h4>Clipping Path</h4>
+                  <span class="badge info">clip</span>
+                </div>
+                <div class="field-block"><span>Status</span><span id="clipping-path-summary">None</span></div>
+                <div class="inline-control-grid" style="gap:4px; margin-top:6px">
+                  <button id="clipping-release-btn" type="button" class="btn btn-sm">Release</button>
+                  <button id="clipping-remove-btn" type="button" class="btn btn-sm">Remove</button>
                 </div>
               </div>
               <div id="effects-inspector" class="mini-panel" hidden>

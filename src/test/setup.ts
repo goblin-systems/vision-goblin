@@ -38,6 +38,7 @@ const contextStub = {
   stroke: vi.fn(),
   moveTo: vi.fn(),
   lineTo: vi.fn(),
+  bezierCurveTo: vi.fn(),
   closePath: vi.fn(),
   rect: vi.fn(),
   roundRect: vi.fn(),

@@ -8,6 +8,7 @@ import {
   type Layer,
   type LayerBase,
   type LayerEffect,
+  type PathLayer,
   type RasterLayer,
   type SerializedDocument,
   type ShapeKind,
@@ -22,7 +23,11 @@ import {
 import { nextId, stripExtension } from "./utils";
 import { applyAdjustmentLayerParams } from "./adjustmentLayers";
 import { blendWithMask } from "./layerMask";
+import { clonePathData, clonePathFill, clonePathStroke, cloneTextOnPathData, normalizeSubPathOperation, translatePathData, type PathData, type PathFill, type PathStroke, type TextOnPathData } from "./path";
+import { clipCanvasToCompoundPath } from "./pathComposition";
+import { renderPathLayer } from "./pathRendering";
 import { renderSmartObjectLayer } from "./smartObject";
+import { getVectorLayerRenderSource, renderShapeLayerSnapshot } from "./vectorLayerRendering";
 
 export function createLayerCanvas(width: number, height: number): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
@@ -447,36 +452,7 @@ export function renderTextLayer(layer: TextLayer) {
 }
 
 export function renderShapeLayer(layer: ShapeLayer) {
-  const padding = Math.ceil(Math.max(layer.shapeData.strokeWidth, layer.shapeData.kind === "line" ? 2 : 0) + 2);
-  const width = Math.max(1, Math.ceil(layer.shapeData.width + padding * 2));
-  const height = Math.max(1, Math.ceil(layer.shapeData.height + padding * 2));
-  const baseCanvas = createLayerCanvas(width, height);
-  const ctx = getLayerContext({ canvas: baseCanvas });
-  const x = padding;
-  const y = padding;
-  const w = Math.max(1, layer.shapeData.width);
-  const h = Math.max(1, layer.shapeData.height);
-  ctx.clearRect(0, 0, width, height);
-  ctx.beginPath();
-  if (layer.shapeData.kind === "ellipse") {
-    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
-  } else if (layer.shapeData.kind === "line") {
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x + w, y);
-  } else {
-    const radius = Math.max(0, Math.min(layer.shapeData.cornerRadius, w / 2, h / 2));
-    ctx.roundRect(x, y, w, h, radius);
-  }
-  if (layer.shapeData.fillColor && layer.shapeData.kind !== "line") {
-    ctx.fillStyle = layer.shapeData.fillColor;
-    ctx.fill();
-  }
-  if (layer.shapeData.strokeColor) {
-    ctx.strokeStyle = layer.shapeData.strokeColor;
-    ctx.lineWidth = Math.max(1, layer.shapeData.strokeWidth);
-    ctx.stroke();
-  }
-  layer.canvas = layer.shapeData.rotationDeg ? rotateCanvas(baseCanvas, layer.shapeData.rotationDeg) : baseCanvas;
+  layer.canvas = renderShapeLayerSnapshot(layer).canvas;
   layer.fillColor = layer.shapeData.fillColor ?? layer.shapeData.strokeColor ?? undefined;
   syncLayerSource(layer);
 }
@@ -486,6 +462,8 @@ export function refreshLayerCanvas(layer: Layer) {
     renderTextLayer(layer);
   } else if (layer.type === "shape") {
     renderShapeLayer(layer);
+  } else if (layer.type === "path") {
+    renderPathLayer(layer);
   } else if (layer.type === "adjustment") {
     // Adjustment layers have no visual canvas — nothing to refresh
   } else if (layer.type === "smart-object") {
@@ -496,7 +474,7 @@ export function refreshLayerCanvas(layer: Layer) {
 }
 
 function buildOutlineCanvas(layer: Layer, width: number, color: string, opacity: number) {
-  const source = layer.canvas;
+  const source = getLayerEffectSource(layer);
   const pad = Math.max(1, Math.ceil(width));
   const temp = createLayerCanvas(source.width + pad * 2, source.height + pad * 2);
   const tempCtx = temp.getContext("2d");
@@ -514,10 +492,36 @@ function buildOutlineCanvas(layer: Layer, width: number, color: string, opacity:
   return { canvas: temp, offsetX: -pad, offsetY: -pad };
 }
 
+function isClipCapableLayer(layer: Layer) {
+  return layer.type === "raster"
+    || layer.type === "text"
+    || layer.type === "shape"
+    || layer.type === "path"
+    || layer.type === "smart-object";
+}
+
+function getLayerEffectSource(layer: Layer) {
+  const source = layer.sourceCanvas ?? layer.canvas;
+  const clippingPath = layer.clippingPath;
+  if (!clippingPath || !isClipCapableLayer(layer)) {
+    return source;
+  }
+  return clipCanvasToCompoundPath(source, clippingPath, {
+    offsetX: -layer.x,
+    offsetY: -layer.y,
+  });
+}
+
 export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = layer.x, y = layer.y) {
   const effects = normalizeEffects(layer.effects);
-  const hasContent = layer.canvas.width > 0 && layer.canvas.height > 0;
+  const effectSource = getLayerEffectSource(layer);
+  const hasContent = effectSource.width > 0 && effectSource.height > 0;
   const enabledEffects = effects.filter((effect) => effect.enabled);
+  const vectorRenderSource = enabledEffects.length === 0 && !layer.clippingPath ? getVectorLayerRenderSource(ctx, layer) : null;
+  if (vectorRenderSource) {
+    ctx.drawImage(vectorRenderSource, x, y, effectSource.width, effectSource.height);
+    return;
+  }
   const behindEffects = enabledEffects.filter((effect) => effect.type === "outer-glow" || effect.type === "drop-shadow" || effect.type === "outline");
   const innerEffects = enabledEffects.filter((effect) => effect.type === "inner-shadow" || effect.type === "color-overlay");
 
@@ -532,7 +536,7 @@ export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = l
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
       ctx.globalAlpha *= effect.opacity;
-      ctx.drawImage(layer.canvas, x, y);
+      ctx.drawImage(effectSource, x, y);
       ctx.restore();
       continue;
     }
@@ -543,7 +547,7 @@ export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = l
       ctx.shadowOffsetX = effect.offsetX;
       ctx.shadowOffsetY = effect.offsetY;
       ctx.globalAlpha *= effect.opacity;
-      ctx.drawImage(layer.canvas, x, y);
+      ctx.drawImage(effectSource, x, y);
       ctx.restore();
       continue;
     }
@@ -559,15 +563,15 @@ export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = l
 
   if (hasInnerEffects) {
     // Use temp canvas so we can apply inside-layer effects clipped to layer alpha
-    const temp = createLayerCanvas(layer.canvas.width, layer.canvas.height);
+    const temp = createLayerCanvas(effectSource.width, effectSource.height);
     const tCtx = temp.getContext("2d");
     if (tCtx) {
       // Draw layer content onto temp
-      tCtx.drawImage(layer.canvas, 0, 0);
+      tCtx.drawImage(effectSource, 0, 0);
 
       for (const effect of innerEffects) {
         if (effect.type === "inner-shadow") {
-          const inv = createLayerCanvas(layer.canvas.width, layer.canvas.height);
+          const inv = createLayerCanvas(effectSource.width, effectSource.height);
           const invCtx = inv.getContext("2d");
           if (!invCtx) {
             continue;
@@ -575,10 +579,10 @@ export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = l
           invCtx.fillStyle = "#000000";
           invCtx.fillRect(0, 0, inv.width, inv.height);
           invCtx.globalCompositeOperation = "destination-out";
-          invCtx.drawImage(layer.canvas, 0, 0);
+          invCtx.drawImage(effectSource, 0, 0);
           invCtx.globalCompositeOperation = "source-over";
 
-          const shadowCanvas = createLayerCanvas(layer.canvas.width, layer.canvas.height);
+          const shadowCanvas = createLayerCanvas(effectSource.width, effectSource.height);
           const sCtx = shadowCanvas.getContext("2d");
           if (!sCtx) {
             continue;
@@ -617,10 +621,10 @@ export function drawLayerOnto(ctx: CanvasRenderingContext2D, layer: Layer, x = l
       ctx.drawImage(temp, x, y);
     } else {
       // fallback — no temp context
-      ctx.drawImage(layer.canvas, x, y);
+      ctx.drawImage(effectSource, x, y);
     }
   } else {
-    ctx.drawImage(layer.canvas, x, y);
+    ctx.drawImage(effectSource, x, y);
   }
 }
 
@@ -868,6 +872,7 @@ export function cloneLayer(layer: Layer): Layer {
     name: layer.name,
     canvas: cloneCanvas(layer.canvas),
     sourceCanvas: cloneCanvas(layer.sourceCanvas ?? layer.canvas),
+    clippingPath: layer.clippingPath ? clonePathData(layer.clippingPath) : undefined,
     x: layer.x,
     y: layer.y,
     visible: layer.visible,
@@ -895,6 +900,18 @@ export function cloneLayer(layer: Layer): Layer {
   }
   if (layer.type === "shape") {
     return { ...base, type: "shape", shapeData: { ...layer.shapeData } };
+  }
+  if (layer.type === "path") {
+    return {
+      ...base,
+      type: "path",
+      pathData: {
+        path: clonePathData(layer.pathData.path),
+        fill: clonePathFill(layer.pathData.fill),
+        stroke: clonePathStroke(layer.pathData.stroke),
+        textOnPath: cloneTextOnPathData(layer.pathData.textOnPath),
+      },
+    };
   }
   if (layer.type === "adjustment") {
     return { ...base, type: "adjustment", adjustmentData: { kind: layer.adjustmentData.kind, params: { ...layer.adjustmentData.params } } };
@@ -1001,6 +1018,13 @@ export function serializeDocument(doc: DocumentState): SerializedDocument {
       effects: normalizeEffects(layer.effects),
       textData: layer.type === "text" ? { ...layer.textData } : undefined,
       shapeData: layer.type === "shape" ? { ...layer.shapeData } : undefined,
+      pathData: layer.type === "path" ? {
+        path: clonePathData(layer.pathData.path),
+        fill: clonePathFill(layer.pathData.fill),
+        stroke: clonePathStroke(layer.pathData.stroke),
+        textOnPath: cloneTextOnPathData(layer.pathData.textOnPath),
+      } : undefined,
+      clippingPath: layer.clippingPath ? clonePathData(layer.clippingPath) : undefined,
       adjustmentData: layer.type === "adjustment" ? { kind: layer.adjustmentData.kind, params: { ...layer.adjustmentData.params } } : undefined,
       smartObjectData: layer.type === "smart-object" ? {
         sourceDataUrl: layer.smartObjectData.sourceDataUrl,
@@ -1035,6 +1059,13 @@ export async function deserializeDocument(payload: SerializedDocument, projectPa
       fillColor: item.fillColor,
       canvas,
       sourceCanvas: cloneCanvas(canvas),
+      clippingPath: item.clippingPath ? clonePathData({
+        ...item.clippingPath,
+        subPaths: item.clippingPath.subPaths.map((subPath) => ({
+          ...subPath,
+          operation: normalizeSubPathOperation((subPath as { operation?: string }).operation),
+        })),
+      }) : undefined,
       effects: normalizeEffects(item.effects),
       aiProvenance: item.aiProvenance ? { ...item.aiProvenance, warnings: [...item.aiProvenance.warnings] } : undefined,
     };
@@ -1076,6 +1107,25 @@ export async function deserializeDocument(payload: SerializedDocument, projectPa
       const shapeLayer: ShapeLayer = { ...base, type: "shape", shapeData: { ...item.shapeData } };
       renderShapeLayer(shapeLayer);
       layer = shapeLayer;
+    } else if (item.type === "path" && item.pathData) {
+      const pathLayer: PathLayer = {
+        ...base,
+        type: "path",
+        pathData: {
+          path: clonePathData({
+            ...item.pathData.path,
+            subPaths: item.pathData.path.subPaths.map((subPath) => ({
+              ...subPath,
+              operation: normalizeSubPathOperation((subPath as { operation?: string }).operation),
+            })),
+          }),
+          fill: clonePathFill(item.pathData.fill),
+          stroke: clonePathStroke(item.pathData.stroke),
+          textOnPath: cloneTextOnPathData(item.pathData.textOnPath),
+        },
+      };
+      renderPathLayer(pathLayer);
+      layer = pathLayer;
     } else if (item.type === "adjustment" && item.adjustmentData) {
       layer = { ...base, type: "adjustment", adjustmentData: { kind: item.adjustmentData.kind, params: { ...item.adjustmentData.params } } } as AdjustmentLayer;
     } else if (item.type === "smart-object" && item.smartObjectData) {
@@ -1429,7 +1479,16 @@ export function resizeCanvasDocument(doc: DocumentState, nextWidth: number, next
       } else {
         syncLayerSource(layer);
       }
+    } else if (layer.type === "path") {
+      layer.pathData.path = translatePathData(layer.pathData.path, offset.x, offset.y);
+      if (layer.clippingPath) {
+        layer.clippingPath = translatePathData(layer.clippingPath, offset.x, offset.y);
+      }
+      renderPathLayer(layer);
     } else {
+      if (layer.clippingPath) {
+        layer.clippingPath = translatePathData(layer.clippingPath, offset.x, offset.y);
+      }
       layer.x += offset.x;
       layer.y += offset.y;
     }
@@ -1454,7 +1513,16 @@ export function applyCropToDocument(doc: DocumentState, crop: { x: number; y: nu
       layer.x = 0;
       layer.y = 0;
       if (layer.isBackground && layer.fillColor) fillLayer(layer, layer.fillColor); else syncLayerSource(layer);
+    } else if (layer.type === "path") {
+      layer.pathData.path = translatePathData(layer.pathData.path, -crop.x, -crop.y);
+      if (layer.clippingPath) {
+        layer.clippingPath = translatePathData(layer.clippingPath, -crop.x, -crop.y);
+      }
+      renderPathLayer(layer);
     } else {
+      if (layer.clippingPath) {
+        layer.clippingPath = translatePathData(layer.clippingPath, -crop.x, -crop.y);
+      }
       layer.x -= crop.x;
       layer.y -= crop.y;
     }
@@ -1543,6 +1611,38 @@ export function createShapeLayer(name: string, kind: ShapeKind, x: number, y: nu
     },
   };
   renderShapeLayer(layer);
+  return layer;
+}
+
+export function createPathLayer(
+  name: string,
+  path: PathData,
+  options: {
+    fill?: PathFill | null;
+    stroke?: PathStroke | null;
+    textOnPath?: TextOnPathData | null;
+  } = {},
+): PathLayer {
+  const layer: PathLayer = {
+    id: nextId("layer"),
+    type: "path",
+    name,
+    canvas: createLayerCanvas(1, 1),
+    sourceCanvas: undefined,
+    x: 0,
+    y: 0,
+    visible: true,
+    opacity: 1,
+    locked: false,
+    effects: normalizeEffects(),
+    pathData: {
+      path: clonePathData(path),
+      fill: clonePathFill(options.fill ?? { color: "#4ADE80" }),
+      stroke: clonePathStroke(options.stroke ?? null),
+      textOnPath: cloneTextOnPathData(options.textOnPath ?? null),
+    },
+  };
+  renderPathLayer(layer);
   return layer;
 }
 

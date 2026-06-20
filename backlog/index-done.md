@@ -32,6 +32,8 @@ These epics are shipped at MVP or baseline level.
 - `D26` -> `backlog/done/epic-d026-ai-reflection-and-glare-workflows.md`
 - `D27` -> `backlog/done/epic-d027-ai-clone-object.md`
 - `D28` -> `backlog/done/epic-d028-unified-ai-mask-session.md`
+- `D29` -> `backlog/done/epic-d029-ai-healing.md`
+- `D30` -> `backlog/done/epic-d030-ai-relight.md`
 - `P2` -> `backlog/epic-p002-core-editing-polish.md` - re-editing, healing responsiveness, and workflow polish for healing, text, shapes, and styles is complete for the bounded P2 scope
 - `P3` -> `backlog/epic-p003-fill-and-gradient-tools.md` - selection-aware fill and gradient tooling is complete for the bounded P3 scope, including shared validation, presets, modal direction editing, and gradient affordance polish
 

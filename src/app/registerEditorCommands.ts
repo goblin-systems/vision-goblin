@@ -1,5 +1,5 @@
 import type { ToolName, VisionSettings } from "../settings";
-import { getSelectedLayerIds } from "../editor/layers";
+import { getClippingPathApplicationSelection, getSelectedLayerIds } from "../editor/layers";
 import type { CommandDefinition } from "../editor/commands";
 import type { DocumentState, Layer } from "../editor/types";
 import { resolveEffectiveSelectionMask } from "../editor/fillGradientValidation";
@@ -48,6 +48,14 @@ export interface RegisterEditorCommandsDeps {
   openWarpModal: () => void;
   openLiquifyModal: () => void;
   handleAddAdjustmentLayer: (kind: AdjustmentLayerKind) => void;
+  handleConvertShapeToPath: () => void;
+  handleConvertPathToSelection: () => void;
+  handleConvertSelectionToPath: () => void;
+  handleApplyClippingPath: () => void;
+  handleReleaseClippingPath: () => void;
+  handleRemoveClippingPath: () => void;
+  handleReleaseCompoundPath: () => void;
+  handleSetPathSubPathOperation: (operation: "add" | "subtract") => void;
   handleConvertToSmartObject: () => void;
   handleRasterizeLayer: () => void;
   executeAlignment: (kind: AlignmentKind) => void;
@@ -91,6 +99,7 @@ export interface RegisterEditorCommandsDeps {
   runAiMoveObject: () => void | Promise<void>;
   runAiReplaceRasterText: () => void | Promise<void>;
   runAiHealing: () => void | Promise<void>;
+  runAiRelight: () => void | Promise<void>;
   setTheme: (theme: UiTheme) => void | Promise<void>;
 }
 
@@ -107,6 +116,7 @@ const TOOL_LABELS: Record<ToolName, string> = {
   smudge: "Smudge",
   "clone-stamp": "Clone stamp",
   "healing-brush": "Healing brush",
+  pen: "Pen",
   text: "Text",
   shape: "Shape",
   lasso: "Lasso",
@@ -206,6 +216,7 @@ export function buildEditorCommands(deps: RegisterEditorCommandsDeps): CommandDe
     { id: "ai-clone-object", label: "AI: Clone Object", category: "ai", enabled: hasDoc, execute: () => void deps.runAiCloneObject() },
     { id: "ai-move-object", label: "AI: Move Object", category: "ai", enabled: hasDoc, execute: () => void deps.runAiMoveObject() },
     { id: "ai-healing", label: "AI: Healing", category: "ai", enabled: hasDoc, execute: () => void deps.runAiHealing() },
+    { id: "ai-relight", label: "AI: Relight", category: "ai", enabled: hasDoc, execute: () => void deps.runAiRelight() },
     { id: "ai-replace-raster-text", label: "AI: Replace Raster Text", category: "ai", enabled: hasDoc, execute: () => void deps.runAiReplaceRasterText() },
 
     { id: "add-adj-brightness-contrast", label: "Add Brightness/Contrast layer", category: "layer", enabled: hasDoc, execute: () => deps.handleAddAdjustmentLayer("brightness-contrast") },
@@ -214,6 +225,33 @@ export function buildEditorCommands(deps: RegisterEditorCommandsDeps): CommandDe
     { id: "add-adj-curves", label: "Add Curves layer", category: "layer", enabled: hasDoc, execute: () => deps.handleAddAdjustmentLayer("curves") },
     { id: "add-adj-color-balance", label: "Add Color Balance layer", category: "layer", enabled: hasDoc, execute: () => deps.handleAddAdjustmentLayer("color-balance") },
     { id: "add-adj-gradient-map", label: "Add Gradient Map layer", category: "layer", enabled: hasDoc, execute: () => deps.handleAddAdjustmentLayer("gradient-map") },
+    { id: "convert-shape-to-path", label: "Convert Shape to Path", category: "layer", enabled: () => {
+      const layer = getActiveRasterCandidate();
+      return layer?.type === "shape" && !layer.isBackground;
+    }, execute: () => deps.handleConvertShapeToPath() },
+    { id: "path-to-selection", label: "Path to Selection", category: "select", enabled: () => {
+      const layer = getActiveRasterCandidate();
+      return layer?.type === "path" && !layer.isBackground;
+    }, execute: () => deps.handleConvertPathToSelection() },
+    { id: "selection-to-path", label: "Selection to Path", category: "layer", enabled: hasSelection, execute: () => deps.handleConvertSelectionToPath() },
+    { id: "apply-clipping-path", label: "Apply Clipping Path", category: "layer", enabled: () => {
+      const doc = deps.getActiveDocument();
+      return !!doc && !!getClippingPathApplicationSelection(doc);
+    }, execute: () => deps.handleApplyClippingPath() },
+    { id: "release-clipping-path", label: "Release Clipping Path", category: "layer", enabled: () => {
+      const layer = getActiveRasterCandidate();
+      return !!layer?.clippingPath;
+    }, execute: () => deps.handleReleaseClippingPath() },
+    { id: "remove-clipping-path", label: "Remove Clipping Path", category: "layer", enabled: () => {
+      const layer = getActiveRasterCandidate();
+      return !!layer?.clippingPath;
+    }, execute: () => deps.handleRemoveClippingPath() },
+    { id: "release-compound-path", label: "Release Compound Path", category: "layer", enabled: () => {
+      const layer = getActiveRasterCandidate();
+      return layer?.type === "path" && layer.pathData.path.subPaths.some((subPath) => subPath.operation === "subtract");
+    }, execute: () => deps.handleReleaseCompoundPath() },
+    { id: "path-subpath-add", label: "Set Subpath Add", category: "layer", enabled: () => getActiveRasterCandidate()?.type === "path", execute: () => deps.handleSetPathSubPathOperation("add") },
+    { id: "path-subpath-subtract", label: "Set Subpath Subtract", category: "layer", enabled: () => getActiveRasterCandidate()?.type === "path", execute: () => deps.handleSetPathSubPathOperation("subtract") },
     { id: "convert-to-smart-object", label: "Convert to Smart Object", category: "layer", enabled: () => {
       const layer = getActiveRasterCandidate();
       return layer?.type === "raster" && !layer.isBackground;

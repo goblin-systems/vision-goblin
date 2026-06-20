@@ -2,7 +2,7 @@ import { load, type Store } from "@tauri-apps/plugin-store";
 import { DEFAULT_AI_SETTINGS, cloneAiSettings, normalizeAiSettings, type AiSettings } from "./app/ai/config";
 import { isUiTheme, type UiTheme } from "./app/theme";
 
-export type ToolName = "move" | "marquee" | "transform" | "crop" | "brush" | "eraser" | "fill" | "gradient" | "eyedropper" | "smudge" | "clone-stamp" | "healing-brush" | "text" | "shape" | "lasso" | "polygon-lasso" | "magic-wand";
+export type ToolName = "move" | "marquee" | "transform" | "crop" | "brush" | "eraser" | "fill" | "gradient" | "eyedropper" | "smudge" | "clone-stamp" | "healing-brush" | "pen" | "text" | "shape" | "lasso" | "polygon-lasso" | "magic-wand";
 export type ColourFormat = "hex" | "rgb" | "hsl";
 export type ExportFormat = "png" | "jpg" | "webp";
 export type CaptureDestination = "new-canvas" | "add-layer" | "clipboard";
@@ -132,6 +132,7 @@ export const DEFAULT_KEYBINDINGS: Record<string, string> = {
   "tool-smudge": "S",
   "tool-clone-stamp": "K",
   "tool-healing-brush": "J",
+  "tool-pen": "N",
   "tool-text": "Y",
   "tool-shape": "U",
   "tool-lasso": "L",
@@ -225,6 +226,7 @@ export async function loadSettings(): Promise<VisionSettings> {
     activeTool === "smudge" ||
     activeTool === "clone-stamp" ||
     activeTool === "healing-brush" ||
+    activeTool === "pen" ||
     activeTool === "text" ||
     activeTool === "shape" ||
     activeTool === "lasso" ||

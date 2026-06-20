@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { createBlankDocument, createTextLayer, measureTextBoxBounds } from "./documents";
+import { createPathAnchor, createPathData, createPoint, createSubPath } from "./path";
 import type { RasterLayer } from "./types";
 import { installPixelCanvasMock, setPixel } from "../test/pixelCanvasMock";
 import { fitReplacementTextData } from "./textReplacementMatcher";
 import {
   addLayer,
+  applyPathLayerAsClippingPath,
   detectRasterTextReplacementPieces,
   detectDropShadowFromTextPixels,
   detectOutlineEffectFromTextPixels,
+  releaseLayerClippingPath,
   replaceRasterTextWithEditableLayers,
   replaceRasterTextWithEditableLayer,
+  removeLayerClippingPath,
   canDeleteLayer,
   deleteLayer,
   duplicateLayer,
@@ -99,6 +103,51 @@ describe("editor layers", () => {
     const doc = createBlankDocument("Test", 200, 100, 100);
     expect(canDeleteLayer(doc, doc.layers[0])).toBe(false);
     expect(canDeleteLayer(doc, doc.layers[1])).toBe(true);
+  });
+
+  it("applies and releases clipping paths between layers", () => {
+    const doc = createBlankDocument("Test", 200, 100, 100);
+    const target = doc.layers[1];
+    const pathLayer = {
+      id: "path-clip",
+      type: "path" as const,
+      name: "Clip",
+      canvas: document.createElement("canvas"),
+      x: 0,
+      y: 0,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      effects: [],
+      pathData: {
+        path: createPathData([
+          createSubPath([
+            createPathAnchor(createPoint(10, 10)),
+            createPathAnchor(createPoint(30, 10)),
+            createPathAnchor(createPoint(30, 30)),
+            createPathAnchor(createPoint(10, 30)),
+          ], true),
+        ]),
+        fill: { color: "#fff" },
+        stroke: null,
+        textOnPath: null,
+      },
+    };
+    doc.layers.push(pathLayer);
+
+    const applied = applyPathLayerAsClippingPath(doc, pathLayer.id, target.id);
+    expect(applied).not.toBeNull();
+    expect(target.clippingPath).toEqual(pathLayer.pathData.path);
+    expect(doc.layers.some((layer) => layer.id === pathLayer.id)).toBe(false);
+
+    const released = releaseLayerClippingPath(doc, target.id);
+    expect(released?.type).toBe("path");
+    expect(target.clippingPath).toBeNull();
+    expect(doc.layers.some((layer) => layer.id === released?.id)).toBe(true);
+
+    target.clippingPath = pathLayer.pathData.path;
+    expect(removeLayerClippingPath(target)).toBe(true);
+    expect(target.clippingPath).toBeNull();
   });
 
   it("replaces raster text with a cleaned raster and editable text layer atomically", () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeNewDocument } from "../editor/actions/documentActions";
+import { createPathAnchor, createPathData, createPoint, createSubPath } from "../editor/path";
 import { getDefaultSettings } from "../settings";
 import {
   buildWorkspaceShellState,
@@ -53,6 +54,7 @@ describe("workspaceShellController helpers", () => {
     expect(state.navDisabled["warp-nav"]).toBe(false);
     expect(state.navDisabled["distribute-h-nav"]).toBe(false);
     expect(state.navDisabled["ai-healing-nav"]).toBe(false);
+    expect(state.navDisabled["ai-relight-nav"]).toBe(false);
     expect(state.navDisabled["ai-replace-raster-text-nav"]).toBe(false);
     expect(state.undoDisabled).toBe(false);
     expect(state.redoDisabled).toBe(false);
@@ -88,6 +90,67 @@ describe("workspaceShellController helpers", () => {
     });
 
     expect(state.navDisabled["ai-healing-nav"]).toBe(false);
+  });
+
+  it("tracks path and clipping nav actions from the current document state", () => {
+    const settings = getDefaultSettings();
+    const doc = makeNewDocument("Doc", 400, 300, 100, "transparent");
+    const targetLayer = doc.layers[1]!;
+    const pathLayer = {
+      id: "path-1",
+      type: "path" as const,
+      name: "Path",
+      canvas: document.createElement("canvas"),
+      x: 0,
+      y: 0,
+      visible: true,
+      opacity: 1,
+      locked: false,
+      effects: [],
+      pathData: {
+        path: createPathData([
+          createSubPath([
+            createPathAnchor(createPoint(0, 0)),
+            createPathAnchor(createPoint(50, 0)),
+            createPathAnchor(createPoint(50, 50)),
+          ], true, "subtract"),
+        ]),
+        fill: { color: "#fff" },
+        stroke: null,
+        textOnPath: null,
+      },
+    };
+    doc.layers.push(pathLayer);
+    doc.activeLayerId = pathLayer.id;
+    doc.selectedLayerIds = [targetLayer.id, pathLayer.id];
+
+    const pathState = buildWorkspaceShellState({
+      settings,
+      doc,
+      activeLayer: pathLayer,
+      selectedLayerCount: doc.selectedLayerIds.length,
+      quickMaskActive: false,
+      activeShapeKind: "rectangle",
+    });
+
+    expect(pathState.navDisabled["path-to-selection-nav"]).toBe(false);
+    expect(pathState.navDisabled["apply-clipping-path-nav"]).toBe(false);
+    expect(pathState.navDisabled["path-subpath-add-nav"]).toBe(false);
+    expect(pathState.navDisabled["path-subpath-subtract-nav"]).toBe(false);
+    expect(pathState.navDisabled["release-compound-path-nav"]).toBe(false);
+
+    targetLayer.clippingPath = createPathData();
+    const clippedState = buildWorkspaceShellState({
+      settings,
+      doc,
+      activeLayer: targetLayer,
+      selectedLayerCount: doc.selectedLayerIds.length,
+      quickMaskActive: false,
+      activeShapeKind: "rectangle",
+    });
+
+    expect(clippedState.navDisabled["release-clipping-path-nav"]).toBe(false);
+    expect(clippedState.navDisabled["remove-clipping-path-nav"]).toBe(false);
   });
 
   it("clips fractional selection dimensions in document metadata", () => {
@@ -131,6 +194,11 @@ describe("workspaceShellController helpers", () => {
       activeTool: "shape",
       activeShapeKind: "ellipse",
     })).toBe("Click or drag to create a ellipse.");
+    expect(getCanvasFloatingChipText({
+      quickMaskActive: false,
+      activeTool: "pen",
+      activeShapeKind: "ellipse",
+    })).toContain("drag for curves");
   });
 
   it("formats captured shortcuts and ignores bare modifiers", () => {

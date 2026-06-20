@@ -18,6 +18,82 @@ vi.mock("./fill", async (importOriginal) => {
   };
 });
 
+describe("pen tool delegation", () => {
+  it("routes pen pointer events through external path handlers", () => {
+    const doc = makeNewDocument("Doc", 100, 100, 100, "transparent");
+    const editorCanvas = document.createElement("canvas");
+    const canvasWrap = document.createElement("div");
+    const pointerState = createPointerState();
+    const handlePathPointerDown = vi.fn(() => {
+      pointerState.mode = "path-edit";
+      return true;
+    });
+    const handlePathPointerMove = vi.fn(() => true);
+    const handlePathPointerUp = vi.fn(() => true);
+
+    vi.spyOn(editorCanvas, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 100,
+      height: 100,
+      right: 100,
+      bottom: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+
+    const controller = canvasPointerModule.createCanvasPointerController({
+      editorCanvas,
+      canvasWrap,
+      getActiveDocument: () => doc,
+      getActiveLayer: (activeDoc) => activeDoc.layers[0] ?? null,
+      getActiveTool: () => "pen",
+      isTextEditingActive: () => false,
+      commitTransformDraft: vi.fn(),
+      cancelTransformDraft: vi.fn(),
+      getSelectionMode: () => "replace",
+      getMarqueeShape: () => 4,
+      getTransformMode: () => "scale",
+      ensureTransformDraft: vi.fn(() => null),
+      getTransformDraft: vi.fn(() => null),
+      syncTransformInputs: vi.fn(),
+      getBrushState: () => ({ brushSize: 1, brushOpacity: 1, activeColour: "#000000", healingSampleSpread: 2.4, healingBlend: 0.8 }),
+      getSpacePressed: () => false,
+      getMarqueeModifiers: () => ({ rotate: false, perfect: false }),
+      snapLayerPosition: (_layer, x, y) => ({ x, y }),
+      pointerState,
+      renderCanvas: vi.fn(),
+      scheduleCanvasRender: vi.fn(),
+      renderEditorState: vi.fn(),
+      onColourPicked: vi.fn(),
+      getCloneSource: () => null,
+      setCloneSource: vi.fn(),
+      onLassoPoint: vi.fn(),
+      onLassoComplete: vi.fn(),
+      onCreateTextLayer: vi.fn(() => null),
+      onCreateShapeLayer: vi.fn(() => null),
+      getCustomPaintTarget: () => null,
+      getMaskEditTarget: () => null,
+      getQuickMaskCanvas: () => null,
+      showToast: vi.fn(),
+      log: vi.fn(),
+      getSelectionMaskTarget: () => null,
+      handlePathPointerDown,
+      handlePathPointerMove,
+      handlePathPointerUp,
+    });
+
+    controller.handlePointerDown({ clientX: 20, clientY: 30, button: 0, altKey: false } as PointerEvent);
+    controller.handlePointerMove({ clientX: 24, clientY: 36 } as PointerEvent);
+    controller.handlePointerUp();
+
+    expect(handlePathPointerDown).toHaveBeenCalledTimes(1);
+    expect(handlePathPointerMove).toHaveBeenCalledTimes(1);
+    expect(handlePathPointerUp).toHaveBeenCalledTimes(1);
+  });
+});
+
 vi.mock("./fillGradientValidation", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./fillGradientValidation")>();
   return {
