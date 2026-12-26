@@ -53,6 +53,32 @@ button svg {
   pointer-events: none;
 }
 
+.modal-backdrop {
+  padding: var(--space-6);
+  box-sizing: border-box;
+}
+
+.modal-card {
+  width: min(620px, calc(100vw - 48px));
+  max-height: calc(100dvh - 48px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header,
+.modal-footer {
+  flex: 0 0 auto;
+}
+
+.modal-body,
+.modal-form-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .app-shell {
   height: 100vh;
   padding: 0 var(--space-8) var(--space-8);
@@ -374,19 +400,110 @@ button svg {
   border-color: var(--border-focus);
 }
 
-.ai-provider-grid,
 .ai-routing-grid {
   display: grid;
   gap: var(--space-4);
 }
 
-.ai-provider-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: var(--space-4);
+.ai-settings-sections {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.ai-settings-panel {
+  min-width: 0;
 }
 
 .ai-provider-card {
   gap: var(--space-3);
+}
+
+.ai-provider-card--local {
+  width: 100%;
+}
+
+.ai-local-capabilities-section {
+  margin-top: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.ai-local-capabilities-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1);
+}
+
+.ai-capability-family-status {
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.ai-capability-family-status.is-ready {
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.ai-capability-family-status.is-missing {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.ai-local-capability-packs-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ai-capability-pack-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+}
+
+.ai-capability-pack-model {
+  color: var(--text-heading);
+  font-size: var(--font-size-sm);
+}
+
+.ai-model-task-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.ai-download-progress {
+  display: grid;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+.ai-download-progress-copy {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+#ai-local-model-selection-summary,
+.ai-local-model-row .ai-job-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-capability-pack-provenance {
+  margin: 0;
+}
+
+.ai-capability-pack-licenses {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.ai-capability-pack-licenses a {
+  color: var(--accent);
 }
 
 .ai-routing-grid {
@@ -1349,7 +1466,7 @@ button svg {
 }
 
 .modal-card.modal-card--wide {
-  width: min(640px, 100%);
+  width: min(1120px, calc(100vw - 48px));
 }
 
 .gradient-tool-modal-card {
@@ -1518,7 +1635,6 @@ button svg {
   .settings-grid,
   .inline-control-grid,
   .stat-grid,
-  .ai-provider-grid,
   .ai-route-row {
     grid-template-columns: 1fr;
   }
@@ -1552,6 +1668,20 @@ button svg {
 
   .canvas-stage {
     min-height: 420px;
+  }
+
+  .modal-backdrop {
+    padding: var(--space-3);
+  }
+
+  .modal-card,
+  .modal-card.modal-card--wide {
+    width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  .ai-provider-grid {
+    grid-template-columns: 1fr;
   }
 
   .gradient-tool-modal-card {

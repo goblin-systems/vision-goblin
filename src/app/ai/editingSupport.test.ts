@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { artifactToCanvas, buildEnhancementTask, buildGenerationTask, buildSegmentationTask, buildAiProvenance, buildDualColorGuideMaskAsset, buildDualColorAiMaskAsset, buildGuideImageAssetForMode, buildInpaintingTask, buildRasterLayerContentImageAsset, buildScopedCompositeImageAsset, buildSelectedLayersImageAsset, buildSelectionMaskAsset, convertAiMaskToAlphaMask, createGuideMaskUnion, splitMaskIntoConnectedComponents } from "./editingSupport";
+import { artifactToCanvas, buildCaptioningTask, buildEnhancementTask, buildGenerationTask, buildSegmentationTask, buildAiProvenance, buildDualColorGuideMaskAsset, buildDualColorAiMaskAsset, buildGuideImageAssetForMode, buildInpaintingTask, buildRasterLayerContentImageAsset, buildScopedCompositeImageAsset, buildSelectedLayersImageAsset, buildSelectionMaskAsset, convertAiMaskToAlphaMask, createGuideMaskUnion, splitMaskIntoConnectedComponents } from "./editingSupport";
 import * as documents from "../../editor/documents";
 import type { DocumentState, RasterLayer } from "../../editor/types";
 import { installPixelCanvasMock, setPixel } from "../../test/pixelCanvasMock";
@@ -519,6 +519,26 @@ describe("ai editing support", () => {
     expect(result.debugLabel).toBe("selected-layers");
     expect(result.asset.width).toBe(200);
     expect(selectedSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("builds captioning tasks with image, detail, and prompt", () => {
+    const image = {
+      kind: "image" as const,
+      mimeType: "image/png" as const,
+      data: "data:image/png;base64,AAA",
+      width: 80,
+      height: 60,
+    };
+
+    const task = buildCaptioningTask(image, "brief", "Write an accessible image caption.");
+
+    expect(task).toMatchObject({
+      family: "captioning",
+      prompt: "Write an accessible image caption.",
+      input: { image },
+      options: { detail: "brief" },
+    });
+    expect(task.id).toMatch(/^ai-caption-/);
   });
 
   it("buildRasterLayerContentImageAsset crops oversized raster content to tight bounds", () => {

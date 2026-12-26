@@ -134,7 +134,6 @@ describe("relight workflow controller", () => {
       showToast,
       log,
       saveDebugImage,
-      getPrimaryProviderIdForFamily: () => "gemini",
     });
 
     await controller.apply({
@@ -208,7 +207,6 @@ describe("relight workflow controller", () => {
       showToast: vi.fn(),
       log: vi.fn(),
       saveDebugImage: vi.fn(),
-      getPrimaryProviderIdForFamily: () => "gemini",
     });
 
     await controller.apply({

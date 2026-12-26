@@ -149,7 +149,7 @@ describe("AI platform runtime", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("lists both providers", () => {
+  it("lists cloud and local providers", () => {
     const settings = getDefaultSettings();
     const runtime = createAiPlatformRuntime({
       getSettings: () => settings.ai,
@@ -161,7 +161,159 @@ describe("AI platform runtime", () => {
 
     expect(ids).toContain("openai-compatible");
     expect(ids).toContain("gemini");
-    expect(providers).toHaveLength(2);
+    expect(ids).toContain("local-ai");
+    expect(providers).toHaveLength(3);
+    expect(providers.find((provider) => provider.id === "openai-compatible")?.supportedFamilies).toContain("text-replacement");
+    expect(providers.find((provider) => provider.id === "local-ai")).toMatchObject({
+      displayName: "Local AI",
+      requiresSecureKey: false,
+      supportedFamilies: ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"],
+    });
+  });
+
+  it("validates a VLM-only local AI provider without requiring a diffusion model", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    settings.ai.providers["local-ai"].backend = "vulkan";
+    const localImageInvoke = vi.fn(async (command: string) => {
+      if (command === "local_ai_capabilities") {
+        return [
+          { family: "captioning", ready: true, installedPackId: "qwen-pack", model: "Qwen3-VL", installablePackIds: ["qwen-pack"] },
+          { family: "text-replacement", ready: true, installedPackId: "qwen-pack", model: "Qwen3-VL", installablePackIds: ["qwen-pack"] },
+          { family: "segmentation", ready: false, installedPackId: null, model: null, installablePackIds: ["sam-pack"] },
+        ];
+      }
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const runtime = createAiPlatformRuntime({ getSettings: () => settings.ai, getProviderSecret: async () => null, localImageInvoke });
+
+    const result = await runtime.validateProvider("local-ai");
+
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("Captioning (Qwen3-VL)");
+    expect(result.message).toContain("Text replacement (Qwen3-VL)");
+    expect(result.message).toContain("Generation, Inpainting, Enhancement, Segmentation");
+    expect(localImageInvoke).toHaveBeenCalledWith("local_ai_capabilities");
+    expect(localImageInvoke).not.toHaveBeenCalledWith("local_image_status", expect.anything());
+  });
+
+  it("validates image-only local AI readiness through native image status", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    settings.ai.providers["local-ai"].backend = "vulkan";
+    settings.ai.providers["local-ai"].executablePath = "C:/tools/sd-vulkan.exe";
+    settings.ai.providers["local-ai"].modelPath = "/models/qwen.gguf";
+
+    const localImageInvoke = vi.fn(async (command: string) => command === "local_ai_capabilities"
+      ? []
+      : { ok: true, message: "Local files are present.", modelCount: 1 });
+    const runtime = createAiPlatformRuntime({
+      getSettings: () => settings.ai,
+      getProviderSecret: async () => null,
+      localImageInvoke,
+    });
+
+    const result = await runtime.validateProvider("local-ai");
+
+    expect(result.ok).toBe(true);
+    expect(result.modelCount).toBe(1);
+    expect(result.message).toContain("Generation, Inpainting, Enhancement");
+    expect(result.message).toContain("Segmentation, Captioning, Text replacement");
+    expect(localImageInvoke).toHaveBeenCalledWith("local_ai_capabilities");
+    expect(localImageInvoke).toHaveBeenCalledWith("local_image_status", expect.objectContaining({
+      backend: "vulkan",
+      executablePath: "C:/tools/sd-vulkan.exe",
+      modelPath: "/models/qwen.gguf",
+    }));
+  });
+
+  it("validates mixed image and capability-pack readiness", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    settings.ai.providers["local-ai"].modelPath = "/models/image.gguf";
+    const localImageInvoke = vi.fn(async (command: string) => command === "local_ai_capabilities"
+      ? [{ family: "segmentation", ready: true, installedPackId: "sam-pack", model: "SAM 2.1", installablePackIds: ["sam-pack"] }]
+      : { ok: true, message: "Image runner ready.", modelCount: 1 });
+    const runtime = createAiPlatformRuntime({ getSettings: () => settings.ai, getProviderSecret: async () => null, localImageInvoke });
+
+    const result = await runtime.validateProvider("local-ai");
+
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("Generation, Inpainting, Enhancement");
+    expect(result.message).toContain("Segmentation (SAM 2.1)");
+    expect(result.message).toContain("Captioning, Text replacement");
+  });
+
+  it("keeps ready pack details when a configured image runner is broken", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    settings.ai.providers["local-ai"].modelPath = "/models/broken.gguf";
+    const localImageInvoke = vi.fn(async (command: string) => {
+      if (command === "local_ai_capabilities") {
+        return [{ family: "captioning", ready: true, installedPackId: "qwen-pack", model: "Qwen3-VL", installablePackIds: ["qwen-pack"] }];
+      }
+      throw new Error("Configured image runner is missing.");
+    });
+    const runtime = createAiPlatformRuntime({ getSettings: () => settings.ai, getProviderSecret: async () => null, localImageInvoke });
+
+    const result = await runtime.validateProvider("local-ai");
+
+    expect(result.ok).toBe(true);
+    expect(result.message).toContain("Captioning (Qwen3-VL)");
+    expect(result.message).toContain("Generation, Inpainting, Enhancement");
+    expect(result.message).toContain("Image runtime: Configured image runner is missing.");
+  });
+
+  it("fails local AI validation when no family is ready", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    const localImageInvoke = vi.fn(async () => [
+      { family: "segmentation", ready: false, installedPackId: null, model: null, installablePackIds: ["sam-pack"] },
+      { family: "captioning", ready: false, installedPackId: null, model: null, installablePackIds: ["qwen-pack"] },
+      { family: "text-replacement", ready: false, installedPackId: null, model: null, installablePackIds: ["qwen-pack"] },
+    ]);
+    const runtime = createAiPlatformRuntime({ getSettings: () => settings.ai, getProviderSecret: async () => null, localImageInvoke });
+
+    const result = await runtime.validateProvider("local-ai");
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("No local AI families are ready");
+    expect(result.message).toContain("Install a runtime/model or capability pack");
+    expect(result.message).toContain("Generation, Inpainting, Enhancement, Segmentation, Captioning, Text replacement");
+    expect(localImageInvoke).not.toHaveBeenCalledWith("local_image_status", expect.anything());
+  });
+
+  it("routes generation tasks to local AI without API keys", async () => {
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].enabled = true;
+    settings.ai.providers["local-ai"].modelPath = "/models/qwen.gguf";
+    settings.ai.providers["local-ai"].extraArgs = "--threads 8";
+    settings.ai.routing.generation.primaryProviderId = "local-ai";
+    settings.ai.routing.generation.fallbackProviderIds = [];
+
+    const localImageInvoke = vi.fn(async () => ({
+      model: "/models/qwen.gguf",
+      image: "data:image/png;base64,AAAA",
+      mimeType: "image/png",
+    }));
+    const runtime = createAiPlatformRuntime({
+      getSettings: () => settings.ai,
+      getProviderSecret: async () => null,
+      localImageInvoke,
+    });
+    const task: AiGenerationTask = {
+      id: "local-runtime-gen-1",
+      family: "generation",
+      prompt: "A local goblin",
+    };
+
+    const result = await runtime.executeTask({ task });
+
+    expect(result.ok).toBe(true);
+    expect(result.attemptedProviderIds).toEqual(["local-ai"]);
+    expect(localImageInvoke).toHaveBeenCalledWith("local_image_infer", {
+      request: expect.objectContaining({ extraArgs: "--threads 8" }),
+    });
   });
 
   it("passes the runtime logger through to providers without logging secrets", async () => {

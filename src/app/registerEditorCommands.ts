@@ -70,7 +70,8 @@ export interface RegisterEditorCommandsDeps {
   clearRecent: () => void | Promise<void>;
   switchTool: (tool: ToolName) => void | Promise<void>;
   openAiJobs: () => void | Promise<void>;
-  openAiSettings: () => void | Promise<void>;
+  openAiProviderSettings: (provider: "openai" | "gemini" | "local-ai") => void | Promise<void>;
+  openAiTaskRoutingSettings: () => void | Promise<void>;
   openGeneralSettings: () => void;
   openKeyboardShortcuts: () => void;
   openExportSettings: () => void;
@@ -91,6 +92,7 @@ export interface RegisterEditorCommandsDeps {
   openAiRestoreModal: () => void | Promise<void>;
   runAiThumbnail: () => void | Promise<void>;
   runAiFreeform: () => void | Promise<void>;
+  runAiDescribeImage: () => void | Promise<void>;
   runAiAddShadow: () => void | Promise<void>;
   runAiRemoveShadow: () => void | Promise<void>;
   runAiAddReflection: () => void | Promise<void>;
@@ -209,6 +211,7 @@ export function buildEditorCommands(deps: RegisterEditorCommandsDeps): CommandDe
     { id: "ai-restore-photo", label: "AI: Restore Photo", category: "ai", enabled: hasDoc, execute: () => void deps.openAiRestoreModal() },
     { id: "ai-generate-thumbnail", label: "AI: Generate Thumbnail", category: "ai", enabled: hasDoc, execute: () => void deps.runAiThumbnail() },
     { id: "ai-freeform", label: "AI: Freeform", category: "ai", enabled: hasDoc, execute: () => void deps.runAiFreeform() },
+    { id: "ai-describe-image", label: "AI: Describe Image", category: "ai", enabled: hasDoc, execute: () => void deps.runAiDescribeImage() },
     { id: "ai-add-shadow", label: "AI: Add Shadow", category: "ai", enabled: hasDoc, execute: () => void deps.runAiAddShadow() },
     { id: "ai-remove-shadow", label: "AI: Remove Shadow", category: "ai", enabled: hasDoc, execute: () => void deps.runAiRemoveShadow() },
     { id: "ai-add-reflection", label: "AI: Add Reflection", category: "ai", enabled: hasDoc, execute: () => void deps.runAiAddReflection() },
@@ -280,7 +283,10 @@ export function buildEditorCommands(deps: RegisterEditorCommandsDeps): CommandDe
     { id: "toggle-inspector-panel", label: "Toggle inspector panel", category: "window", enabled: () => true, execute: () => void deps.toggleWindowPanel("right") },
     { id: "command-palette", label: "Command Palette", shortcut: "Ctrl+K", category: "window", enabled: () => true, execute: () => deps.togglePalette() },
     { id: "open-ai-jobs", label: "AI: Open Jobs", category: "ai", enabled: () => true, execute: () => void deps.openAiJobs() },
-    { id: "open-ai-settings", label: "AI: Open Settings", category: "ai", enabled: () => true, execute: () => void deps.openAiSettings() },
+    { id: "open-ai-provider-openai", label: "AI: Provider - OpenAI Compatible", category: "ai", enabled: () => true, execute: () => void deps.openAiProviderSettings("openai") },
+    { id: "open-ai-provider-gemini", label: "AI: Provider - Google Gemini", category: "ai", enabled: () => true, execute: () => void deps.openAiProviderSettings("gemini") },
+    { id: "open-ai-provider-local-ai", label: "AI: Provider - Local AI", category: "ai", enabled: () => true, execute: () => void deps.openAiProviderSettings("local-ai") },
+    { id: "open-ai-task-routing", label: "AI: Task Routing", category: "ai", enabled: () => true, execute: () => void deps.openAiTaskRoutingSettings() },
     { id: "open-general-settings", label: "General Settings", category: "window", enabled: () => true, execute: () => deps.openGeneralSettings() },
     { id: "open-keyboard-shortcuts", label: "Keyboard Shortcuts", category: "window", enabled: () => true, execute: () => deps.openKeyboardShortcuts() },
     { id: "open-export-settings", label: "Export Settings", category: "window", enabled: () => true, execute: () => deps.openExportSettings() },

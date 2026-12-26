@@ -7,5 +7,7 @@ export * from "./secureStore";
 export * from "./types";
 export * from "./providers/openAiCompatibleProvider";
 export * from "./providers/geminiProvider";
+export * from "./providers/localStableDiffusionProvider";
 export * from "./modelHints";
 export * from "./modelDiscovery";
+export * from "./localCapabilityPacks";

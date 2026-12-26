@@ -33,5 +33,9 @@ Thumbs.db
 NUL
 **/NUL
 
+# Locally installed stable-diffusion.cpp runtimes
+src-tauri/resources/bin/*
+!src-tauri/resources/bin/README.md
+
 node_modules/
 dist/

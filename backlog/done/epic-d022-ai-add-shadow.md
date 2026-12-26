@@ -14,6 +14,7 @@
 - Menu entry with cloud-sun icon under the AI tools section.
 - Test coverage for modal and controller.
 - Follow-up polish shipped: the blocking shadow settings modal and separate floating guide panel are merged into one non-blocking floating modal-style session card that owns settings and mask painting together.
+- Follow-up provider routing polish shipped: guided shadow generation now uses the configured inpainting provider instead of requiring Gemini.
 
 ## Acceptance Criteria
 

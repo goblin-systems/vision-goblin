@@ -1,18 +1,34 @@
 import { AI_TASK_FAMILIES, type AiTaskFamily } from "./types";
 
-export const AI_PROVIDER_IDS = ["openai-compatible", "gemini"] as const;
+export const AI_LOCAL_PROVIDER_ID = "local-ai" as const;
+export const AI_LOCAL_IMAGE_PROVIDER_ID = AI_LOCAL_PROVIDER_ID;
+const LEGACY_LOCAL_PROVIDER_ID = "local-stable-diffusion-cpp" as const;
+export const AI_PROVIDER_IDS = ["openai-compatible", "gemini", AI_LOCAL_IMAGE_PROVIDER_ID] as const;
 
 export type AiProviderId = typeof AI_PROVIDER_IDS[number];
+export const LOCAL_IMAGE_BACKENDS = ["auto", "vulkan", "cuda", "rocm", "metal", "cpu"] as const;
+export type LocalImageBackend = typeof LOCAL_IMAGE_BACKENDS[number];
 
 export interface AiProviderPreferences {
   enabled: boolean;
   endpoint: string;
+  executablePath?: string;
+  backend?: LocalImageBackend;
+  modelPath?: string;
+  vaePath?: string;
+  textEncoderPath?: string;
+  clipLPath?: string;
+  t5xxlPath?: string;
+  imageEncoderPath?: string;
+  imageAdapterPath?: string;
+  extraArgs?: string;
 }
 
 export interface AiTaskRoutePreferences {
   primaryProviderId: AiProviderId;
   fallbackProviderIds: AiProviderId[];
   preferredModel: string;
+  preferredModels: Record<AiProviderId, string>;
 }
 
 export interface AiSettings {
@@ -30,16 +46,37 @@ const DEFAULT_PROVIDER_SETTINGS: Record<AiProviderId, AiProviderPreferences> = {
     enabled: false,
     endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
   },
+  "local-ai": {
+    enabled: false,
+    endpoint: "",
+    executablePath: "",
+    backend: "auto",
+    modelPath: "",
+    vaePath: "",
+    textEncoderPath: "",
+    clipLPath: "",
+    t5xxlPath: "",
+    imageEncoderPath: "",
+    imageAdapterPath: "",
+    extraArgs: "",
+  },
 };
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
   showEstimatedCosts: true,
   providers: cloneProviderSettings(DEFAULT_PROVIDER_SETTINGS),
   routing: AI_TASK_FAMILIES.reduce<Record<AiTaskFamily, AiTaskRoutePreferences>>((acc, family) => {
+    const primaryProviderId = family === "text-replacement" ? "gemini" : "openai-compatible";
+    const preferredModel = defaultModelForFamily(family);
     acc[family] = {
-      primaryProviderId: family === "text-replacement" ? "gemini" : "openai-compatible",
+      primaryProviderId,
       fallbackProviderIds: [],
-      preferredModel: defaultModelForFamily(family),
+      preferredModel,
+      preferredModels: {
+        "openai-compatible": primaryProviderId === "openai-compatible" ? preferredModel : "",
+        gemini: primaryProviderId === "gemini" ? preferredModel : "",
+        "local-ai": "",
+      },
     };
     return acc;
   }, {} as Record<AiTaskFamily, AiTaskRoutePreferences>),
@@ -55,6 +92,7 @@ export function cloneAiSettings(settings: AiSettings): AiSettings {
         primaryProviderId: route.primaryProviderId,
         fallbackProviderIds: [...route.fallbackProviderIds],
         preferredModel: route.preferredModel,
+        preferredModels: { ...route.preferredModels },
       };
       return acc;
     }, {} as Record<AiTaskFamily, AiTaskRoutePreferences>),
@@ -68,8 +106,12 @@ export function normalizeAiSettings(value: unknown): AiSettings {
   }
 
   const candidate = value as Partial<AiSettings> & {
-    providers?: Partial<Record<AiProviderId, Partial<AiProviderPreferences>>>;
-    routing?: Partial<Record<AiTaskFamily, Partial<AiTaskRoutePreferences>>>;
+    providers?: Record<string, Partial<AiProviderPreferences> | undefined>;
+    routing?: Partial<Record<AiTaskFamily, Partial<AiTaskRoutePreferences> & {
+      primaryProviderId?: unknown;
+      fallbackProviderIds?: unknown[];
+      preferredModels?: Record<string, unknown>;
+    }>>;
   };
 
   if (typeof candidate.showEstimatedCosts === "boolean") {
@@ -77,7 +119,8 @@ export function normalizeAiSettings(value: unknown): AiSettings {
   }
 
   for (const providerId of AI_PROVIDER_IDS) {
-    const storedProvider = candidate.providers?.[providerId];
+    const storedProvider = candidate.providers?.[providerId]
+      ?? (providerId === AI_LOCAL_PROVIDER_ID ? candidate.providers?.[LEGACY_LOCAL_PROVIDER_ID] : undefined);
     if (!storedProvider || typeof storedProvider !== "object") {
       continue;
     }
@@ -87,6 +130,14 @@ export function normalizeAiSettings(value: unknown): AiSettings {
     if (typeof storedProvider.endpoint === "string") {
       next.providers[providerId].endpoint = storedProvider.endpoint.trim();
     }
+    for (const key of ["executablePath", "modelPath", "vaePath", "textEncoderPath", "clipLPath", "t5xxlPath", "imageEncoderPath", "imageAdapterPath", "extraArgs"] as const) {
+      if (typeof storedProvider[key] === "string") {
+        next.providers[providerId][key] = storedProvider[key]?.trim();
+      }
+    }
+    if (isLocalImageBackend(storedProvider.backend)) {
+      next.providers[providerId].backend = storedProvider.backend;
+    }
   }
 
   for (const family of AI_TASK_FAMILIES) {
@@ -94,16 +145,38 @@ export function normalizeAiSettings(value: unknown): AiSettings {
     if (!storedRoute || typeof storedRoute !== "object") {
       continue;
     }
-    if (isAiProviderId(storedRoute.primaryProviderId)) {
-      next.routing[family].primaryProviderId = storedRoute.primaryProviderId;
+    const storedPrimaryProviderId = migrateProviderId(storedRoute.primaryProviderId);
+    if (storedPrimaryProviderId) {
+      next.routing[family].primaryProviderId = storedPrimaryProviderId;
     }
     if (Array.isArray(storedRoute.fallbackProviderIds)) {
-      next.routing[family].fallbackProviderIds = dedupeProviderIds(storedRoute.fallbackProviderIds).filter(
+      next.routing[family].fallbackProviderIds = dedupeProviderIds(storedRoute.fallbackProviderIds.map(migrateProviderId)).filter(
         (providerId) => providerId !== next.routing[family].primaryProviderId,
       );
     }
     if (typeof storedRoute.preferredModel === "string") {
       next.routing[family].preferredModel = storedRoute.preferredModel.trim();
+    }
+    const storedPreferredModels = storedRoute.preferredModels;
+    if (storedPreferredModels && typeof storedPreferredModels === "object") {
+      for (const providerId of AI_PROVIDER_IDS) {
+        if (typeof storedPreferredModels[providerId] === "string") {
+          next.routing[family].preferredModels[providerId] = storedPreferredModels[providerId].trim();
+        }
+      }
+      if (typeof storedPreferredModels[LEGACY_LOCAL_PROVIDER_ID] === "string"
+        && typeof storedPreferredModels[AI_LOCAL_PROVIDER_ID] !== "string") {
+        next.routing[family].preferredModels[AI_LOCAL_PROVIDER_ID] = storedPreferredModels[LEGACY_LOCAL_PROVIDER_ID].trim();
+      }
+      const activeStoredModel = storedPreferredModels[next.routing[family].primaryProviderId]
+        ?? (next.routing[family].primaryProviderId === AI_LOCAL_PROVIDER_ID
+          ? storedPreferredModels[LEGACY_LOCAL_PROVIDER_ID]
+          : undefined);
+      if (typeof activeStoredModel === "string") {
+        next.routing[family].preferredModel = activeStoredModel.trim();
+      }
+    } else {
+      next.routing[family].preferredModels[next.routing[family].primaryProviderId] = next.routing[family].preferredModel;
     }
   }
 
@@ -152,7 +225,12 @@ function cloneProviderSettings(settings: Record<AiProviderId, AiProviderPreferen
   return {
     "openai-compatible": { ...settings["openai-compatible"] },
     gemini: { ...settings["gemini"] },
+    "local-ai": { ...settings["local-ai"] },
   };
+}
+
+export function isLocalImageBackend(value: unknown): value is LocalImageBackend {
+  return typeof value === "string" && LOCAL_IMAGE_BACKENDS.includes(value as LocalImageBackend);
 }
 
 function dedupeProviderIds(values: unknown[]): AiProviderId[] {
@@ -164,4 +242,11 @@ function dedupeProviderIds(values: unknown[]): AiProviderId[] {
     next.push(value);
   }
   return next;
+}
+
+function migrateProviderId(value: unknown): AiProviderId | undefined {
+  if (value === LEGACY_LOCAL_PROVIDER_ID) {
+    return AI_LOCAL_PROVIDER_ID;
+  }
+  return isAiProviderId(value) ? value : undefined;
 }

@@ -71,7 +71,8 @@ function createDeps(overrides: Partial<RegisterEditorCommandsDeps> = {}): Regist
     clearRecent: overrides.clearRecent ?? vi.fn(),
     switchTool: overrides.switchTool ?? vi.fn(),
     openAiJobs: overrides.openAiJobs ?? vi.fn(),
-    openAiSettings: overrides.openAiSettings ?? vi.fn(),
+    openAiProviderSettings: overrides.openAiProviderSettings ?? vi.fn(),
+    openAiTaskRoutingSettings: overrides.openAiTaskRoutingSettings ?? vi.fn(),
     openGeneralSettings: overrides.openGeneralSettings ?? vi.fn(),
     openKeyboardShortcuts: overrides.openKeyboardShortcuts ?? vi.fn(),
     openExportSettings: overrides.openExportSettings ?? vi.fn(),
@@ -92,6 +93,7 @@ function createDeps(overrides: Partial<RegisterEditorCommandsDeps> = {}): Regist
     openAiRestoreModal: overrides.openAiRestoreModal ?? vi.fn(),
     runAiThumbnail: overrides.runAiThumbnail ?? vi.fn(),
     runAiFreeform: overrides.runAiFreeform ?? vi.fn(),
+    runAiDescribeImage: overrides.runAiDescribeImage ?? vi.fn(),
     runAiAddShadow: overrides.runAiAddShadow ?? vi.fn(),
     runAiRemoveShadow: overrides.runAiRemoveShadow ?? vi.fn(),
     runAiAddReflection: overrides.runAiAddReflection ?? vi.fn(),
@@ -289,10 +291,19 @@ describe("buildEditorCommands", () => {
   });
 
   it("registers AI window commands", () => {
-    const commands = buildEditorCommands(createDeps());
+    const openAiProviderSettings = vi.fn();
+    const openAiTaskRoutingSettings = vi.fn();
+    const commands = buildEditorCommands(createDeps({ openAiProviderSettings, openAiTaskRoutingSettings }));
 
     expect(commands.find((command) => command.id === "open-ai-jobs")?.enabled()).toBe(true);
-    expect(commands.find((command) => command.id === "open-ai-settings")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "open-ai-provider-openai")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "open-ai-provider-gemini")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "open-ai-provider-local-ai")?.enabled()).toBe(true);
+    expect(commands.find((command) => command.id === "open-ai-task-routing")?.enabled()).toBe(true);
+    commands.find((command) => command.id === "open-ai-provider-local-ai")?.execute();
+    commands.find((command) => command.id === "open-ai-task-routing")?.execute();
+    expect(openAiProviderSettings).toHaveBeenCalledWith("local-ai");
+    expect(openAiTaskRoutingSettings).toHaveBeenCalled();
     expect(commands.find((command) => command.id === "ai-auto-enhance")?.enabled()).toBe(true);
   });
 
@@ -435,6 +446,19 @@ describe("buildEditorCommands", () => {
     expect(commands.find((command) => command.id === "ai-inpaint")?.enabled()).toBe(false);
   });
 
+  it("wires AI describe image and requires a document", () => {
+    const runAiDescribeImage = vi.fn();
+    const enabled = buildEditorCommands(createDeps({ runAiDescribeImage }))
+      .find((command) => command.id === "ai-describe-image")!;
+    enabled.execute();
+    expect(enabled.label).toBe("AI: Describe Image");
+    expect(runAiDescribeImage).toHaveBeenCalledOnce();
+
+    const disabled = buildEditorCommands(createDeps({ getActiveDocument: () => null }))
+      .find((command) => command.id === "ai-describe-image")!;
+    expect(disabled.enabled()).toBe(false);
+  });
+
   it("enables AI replace raster text when a document exists without selection", () => {
     const runAiReplaceRasterText = vi.fn();
     const doc = makeNewDocument("Doc", 100, 80, 100, "transparent");
@@ -448,7 +472,7 @@ describe("buildEditorCommands", () => {
   it("assigns ai category to all AI commands", () => {
     const commands = buildEditorCommands(createDeps());
     const aiCommands = commands.filter((c) => c.id.startsWith("ai-") || c.id.startsWith("open-ai-"));
-    expect(aiCommands.length).toBe(25);
+    expect(aiCommands.length).toBe(29);
     for (const cmd of aiCommands) {
       expect(cmd.category).toBe("ai");
     }

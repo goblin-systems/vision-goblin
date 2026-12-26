@@ -24,6 +24,7 @@ import type {
   AiSegmentationTask,
   AiTask,
   AiTaskFamily,
+  AiTextReplacementTask,
 } from "../types";
 import {
   defaultCaptionPrompt,
@@ -56,7 +57,7 @@ export interface OpenAiCompatibleProviderOptions {
   log?: AiDebugLogger;
 }
 
-const OPENAI_COMPATIBLE_FAMILIES = ["segmentation", "inpainting", "enhancement", "generation", "captioning"] as const;
+const OPENAI_COMPATIBLE_FAMILIES = ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"] as const;
 
 export function createOpenAiCompatibleProvider(options: OpenAiCompatibleProviderOptions): AiProviderAdapter {
   const providerId = options.id ?? "openai-compatible";
@@ -80,6 +81,8 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleProvider
           return executeInpainting(fetchImpl, providerId, options, request as AiProviderRequest<AiInpaintingTask>) as Promise<AiProviderResponse<TTask>>;
         case "enhancement":
           return executeEnhancement(fetchImpl, providerId, options, request as AiProviderRequest<AiEnhancementTask>) as Promise<AiProviderResponse<TTask>>;
+        case "text-replacement":
+          return executeTextReplacement(fetchImpl, providerId, options, request as AiProviderRequest<AiTextReplacementTask>) as Promise<AiProviderResponse<TTask>>;
         default:
           return createAiFailureResponse(request, {
             providerId,
@@ -265,6 +268,83 @@ async function executeCaptioning(
       inspection: {
         request: requestInspection,
         response: createInspectionResponseSnapshot(payload, parsed.artifacts.find((artifact) => artifact.kind === "text")?.text),
+      },
+    });
+  } catch (error) {
+    return createAiFailureResponse(request, {
+      providerId,
+      error: normalizeAiTaskError(error, {
+        code: "transport_error",
+        retryable: true,
+      }),
+    });
+  }
+}
+
+// ── Text Replacement ────────────────────────────────────────────────────
+
+async function executeTextReplacement(
+  fetchImpl: OpenAiCompatibleFetch,
+  providerId: string,
+  options: OpenAiCompatibleProviderOptions,
+  request: AiProviderRequest<AiTextReplacementTask>,
+): Promise<AiProviderResponse<AiTextReplacementTask>> {
+  try {
+    const prompt = request.task.prompt;
+    const requestInspection = createInspectionRequestSnapshot(prompt, [
+      createInspectionImageAsset("input image", request.task.input.image),
+      createInspectionMaskAsset("mask", request.task.input.mask),
+    ]);
+    const body = JSON.stringify({
+      model: request.preferredModel ?? options.modelByFamily?.["text-replacement"] ?? "",
+      input: [
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: prompt },
+            { type: "input_image", image_url: request.task.input.image.data },
+            { type: "input_image", image_url: request.task.input.mask.data },
+          ],
+        },
+      ],
+    });
+    const url = buildUrl(options.endpoint, "/responses");
+    logJsonRequest(options.log, providerId, url, body);
+
+    const response = await fetchImpl(url, {
+      method: "POST",
+      signal: request.signal,
+      headers: buildHeaders(options),
+      body,
+    });
+
+    const payload = await response.json();
+    if (!response.ok) {
+      return createAiFailureResponse(request, {
+        providerId,
+        error: extractProviderError(payload, response.status),
+        inspection: {
+          request: requestInspection,
+          response: createInspectionResponseSnapshot(payload),
+        },
+      });
+    }
+
+    const parsed = parseTextReplacementResponse(payload);
+    return createAiSuccessResponse(request, {
+      providerId,
+      providerTaskId: parsed.providerTaskId,
+      model: parsed.model,
+      artifacts: parsed.artifacts,
+      usage: parsed.usage
+        ? {
+            ...parsed.usage,
+            estimatedCostUsd: estimateCaptioningCostUsd(parsed.usage),
+          }
+        : undefined,
+      inspection: {
+        request: requestInspection,
+        response: createInspectionResponseSnapshot(payload, parsed.text),
       },
     });
   } catch (error) {
@@ -730,6 +810,52 @@ function parseCaptioningResponse(payload: unknown): {
   };
 }
 
+function parseTextReplacementResponse(payload: unknown): {
+  providerTaskId?: string;
+  model?: string;
+  text: string;
+  artifacts: AiArtifact[];
+  usage?: AiTaskUsage;
+} {
+  if (!payload || typeof payload !== "object") {
+    throw {
+      code: "invalid_response",
+      message: "OpenAI compatible text replacement response was not an object.",
+      retryable: false,
+      details: payload,
+    };
+  }
+
+  const outputText = asOptionalString((payload as { output_text?: string }).output_text);
+  const text = outputText ?? findFirstTextOutput((payload as { output?: unknown }).output);
+  if (!text) {
+    throw {
+      code: "invalid_response",
+      message: "OpenAI compatible text replacement response did not include text output.",
+      retryable: false,
+      details: payload,
+    };
+  }
+
+  const jsonText = extractJsonFromText(text);
+  if (!jsonText) {
+    throw {
+      code: "invalid_response",
+      message: "OpenAI compatible text replacement response text did not contain valid JSON.",
+      retryable: false,
+      details: payload,
+    };
+  }
+
+  return {
+    providerTaskId: asOptionalString((payload as { id?: string }).id),
+    model: asOptionalString((payload as { model?: string }).model),
+    text,
+    artifacts: [{ kind: "json", role: "text-reconstruction", mimeType: "application/json", text: jsonText }],
+    usage: extractUsage((payload as { usage?: unknown }).usage),
+  };
+}
+
 function extractUsage(usage: unknown): AiTaskUsage | undefined {
   if (!usage || typeof usage !== "object") {
     return undefined;
@@ -790,6 +916,41 @@ function findFirstTextOutput(output: unknown): string | undefined {
   }
 
   return undefined;
+}
+
+function extractJsonFromText(text: string): string | null {
+  const trimmed = text.trim();
+  try {
+    JSON.parse(trimmed);
+    return trimmed;
+  } catch {
+    // Not direct JSON.
+  }
+
+  const fenceMatch = trimmed.match(/```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/);
+  if (fenceMatch) {
+    const inner = fenceMatch[1].trim();
+    try {
+      JSON.parse(inner);
+      return inner;
+    } catch {
+      // Invalid JSON inside fence.
+    }
+  }
+
+  const braceStart = trimmed.indexOf("{");
+  const braceEnd = trimmed.lastIndexOf("}");
+  if (braceStart >= 0 && braceEnd > braceStart) {
+    const candidate = trimmed.slice(braceStart, braceEnd + 1);
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      // Invalid embedded JSON.
+    }
+  }
+
+  return null;
 }
 
 function asOptionalString(value: unknown): string | undefined {

@@ -463,6 +463,10 @@
                 <span class="nav-option-icon"><i data-lucide="image"></i></span>
                 <span class="nav-option-label">Generate Thumbnail</span>
               </button>
+              <button id="ai-describe-image-nav" class="nav-option" type="button" data-nav-id="ai-describe-image">
+                <span class="nav-option-icon"><i data-lucide="captions"></i></span>
+                <span class="nav-option-label">Describe Image</span>
+              </button>
               <button class="nav-option" type="button" data-nav-id="ai-freeform">
                 <span class="nav-option-icon"><i data-lucide="wand-2"></i></span>
                 <span class="nav-option-label">Freeform AI</span>
@@ -471,10 +475,6 @@
               <button class="nav-option" type="button" data-nav-id="open-ai-jobs">
                 <span class="nav-option-icon"><i data-lucide="list-todo"></i></span>
                 <span class="nav-option-label">Jobs</span>
-              </button>
-              <button class="nav-option" type="button" data-nav-id="open-ai-settings">
-                <span class="nav-option-icon"><i data-lucide="settings"></i></span>
-                <span class="nav-option-label">Settings</span>
               </button>
             </div>
           </div>
@@ -535,9 +535,28 @@
                 <span class="nav-option-label">Autosave</span>
               </button>
               <div class="nav-divider"></div>
-              <button class="nav-option" type="button" data-nav-id="open-ai-settings">
+              <div class="nav-option nav-option--has-sub">
                 <span class="nav-option-icon"><i data-lucide="bot"></i></span>
-                <span class="nav-option-label">AI Platform</span>
+                <span class="nav-option-label">AI Providers</span>
+                <span class="nav-option-arrow"><i data-lucide="chevron-right"></i></span>
+                <div class="nav-submenu">
+                  <button class="nav-option" type="button" data-nav-id="open-ai-provider-openai">
+                    <span class="nav-option-icon"><i data-lucide="cloud"></i></span>
+                    <span class="nav-option-label">OpenAI Compatible</span>
+                  </button>
+                  <button class="nav-option" type="button" data-nav-id="open-ai-provider-gemini">
+                    <span class="nav-option-icon"><i data-lucide="sparkles"></i></span>
+                    <span class="nav-option-label">Google Gemini</span>
+                  </button>
+                  <button class="nav-option" type="button" data-nav-id="open-ai-provider-local-ai">
+                    <span class="nav-option-icon"><i data-lucide="cpu"></i></span>
+                    <span class="nav-option-label">Local AI</span>
+                  </button>
+                </div>
+              </div>
+              <button class="nav-option" type="button" data-nav-id="open-ai-task-routing">
+                <span class="nav-option-icon"><i data-lucide="route"></i></span>
+                <span class="nav-option-label">AI Task Routing</span>
               </button>
               <div class="nav-divider"></div>
               <button class="nav-option" type="button" data-nav-id="open-debug-settings">
@@ -2052,7 +2071,7 @@
       </div>
 
       <div id="ai-settings-modal" class="modal-backdrop" hidden>
-        <div class="modal-card modal-card--wide" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
+        <div class="modal-card modal-card--wide ai-settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
           <div class="modal-header">
             <h3 id="ai-settings-title">AI Platform</h3>
             <button class="icon-btn modal-close-btn modal-btn-reject" type="button" aria-label="Close">
@@ -2060,13 +2079,10 @@
             </button>
           </div>
           <div class="modal-form-grid">
-            <p class="hint">Configure provider routing, keep secrets in secure storage, and validate connections before tool-specific AI flows land.</p>
-            <label class="checkbox-label">
-              <input id="ai-show-estimated-costs-checkbox" type="checkbox" />
-              <span>Show estimated cost messaging when the provider reports or implies a cost</span>
-            </label>
-            <div class="ai-provider-grid">
-              <article class="mini-panel ai-provider-card">
+            <p id="ai-settings-description" class="hint">Configure AI task routing.</p>
+            <div id="ai-settings-sections" class="ai-settings-sections">
+              <section class="ai-settings-panel" data-ai-settings-section="openai" hidden>
+                <article class="mini-panel ai-provider-card">
                 <div class="pane-heading-row">
                   <h3>OpenAI compatible</h3>
                   <span class="badge warning">remote</span>
@@ -2090,8 +2106,10 @@
                 </div>
                 <p id="ai-provider-openai-compatible-secret-status" class="hint">No key stored.</p>
                 <p id="ai-provider-openai-compatible-status" class="hint">Not checked yet.</p>
-              </article>
-              <article class="mini-panel ai-provider-card">
+                </article>
+              </section>
+              <section class="ai-settings-panel" data-ai-settings-section="gemini" hidden>
+                <article class="mini-panel ai-provider-card">
                 <div class="pane-heading-row">
                   <h3>Google Gemini</h3>
                   <span class="badge warning">remote</span>
@@ -2115,14 +2133,105 @@
                 </div>
                 <p id="ai-provider-gemini-secret-status" class="hint">No key stored.</p>
                 <p id="ai-provider-gemini-status" class="hint">Not checked yet.</p>
-              </article>
-            </div>
-            <div>
-              <div class="pane-heading-row">
-                <h3>Task Routing</h3>
-                <span class="badge beta">shared runtime</span>
-              </div>
-              <div id="ai-routing-grid" class="ai-routing-grid"></div>
+                </article>
+              </section>
+              <section class="ai-settings-panel" data-ai-settings-section="local-ai" hidden>
+                <article class="mini-panel ai-provider-card ai-provider-card--local">
+                <div class="pane-heading-row">
+                  <h3>Local AI</h3>
+                  <span class="badge success">local</span>
+                </div>
+                <label class="checkbox-label">
+                  <input id="ai-provider-local-stable-diffusion-cpp-enabled" type="checkbox" />
+                  <span>Enable local AI inference</span>
+                </label>
+                <input id="ai-provider-local-stable-diffusion-cpp-endpoint" type="hidden" />
+                <p class="hint">Vision Goblin selects a stable-diffusion.cpp GPU runner for this computer. Download a main model and any companion files below, then use their buttons to select them.</p>
+                <div id="ai-local-model-selection-summary" class="hint">No local model selected yet.</div>
+                <label class="field-block">
+                  <span>GPU backend</span>
+                  <select id="ai-provider-local-stable-diffusion-cpp-backend" class="input">
+                    <option value="auto">Auto (Metal on Mac, Vulkan on PC)</option>
+                    <option value="vulkan">Vulkan (AMD / NVIDIA / Intel)</option>
+                    <option value="cuda">CUDA (NVIDIA)</option>
+                    <option value="rocm">ROCm (AMD / Linux)</option>
+                    <option value="metal">Metal (Apple GPU)</option>
+                    <option value="cpu">CPU</option>
+                  </select>
+                </label>
+                <label class="field-block">
+                  <span>Custom runner path</span>
+                  <input id="ai-provider-local-stable-diffusion-cpp-executable-path" type="text" class="input" placeholder="Optional path to sd.exe or stable-diffusion" />
+                </label>
+                <label class="field-block">
+                  <span>Extra stable-diffusion.cpp args</span>
+                  <input id="ai-provider-local-stable-diffusion-cpp-extra-args" type="text" class="input" placeholder="Optional backend flags, e.g. GPU layers or build-specific options" />
+                </label>
+                <p class="hint">Auto uses cross-vendor Vulkan on Windows/Linux and Metal on macOS. A custom runner overrides packaged backend selection.</p>
+                <div class="stack-actions compact-actions">
+                  <button id="ai-local-runtime-install-btn" class="secondary-btn" type="button"><i data-lucide="download"></i><span>Install runtime</span></button>
+                  <button id="ai-provider-local-stable-diffusion-cpp-validate-btn" class="secondary-btn" type="button"><i data-lucide="plug-zap"></i><span>Validate</span></button>
+                  <button id="ai-local-models-refresh-btn" class="secondary-btn" type="button"><i data-lucide="refresh-cw"></i><span>Refresh models</span></button>
+                  <button id="ai-provider-local-stable-diffusion-cpp-save-secret-btn" class="secondary-btn" type="button" hidden>Save key</button>
+                  <button id="ai-provider-local-stable-diffusion-cpp-clear-secret-btn" class="secondary-btn" type="button" hidden>Clear key</button>
+                </div>
+                <p id="ai-local-runtime-status" class="hint" aria-live="polite">Checking local inference runtime...</p>
+                <p class="hint">Runtime packages come from the official stable-diffusion.cpp GitHub release, are checksum verified, and include upstream MIT license notices.</p>
+                <p id="ai-provider-local-stable-diffusion-cpp-secret-status" class="hint">No API key required.</p>
+                <p id="ai-provider-local-stable-diffusion-cpp-status" class="hint">Not checked yet.</p>
+                <div class="field-block ai-local-capabilities-section">
+                  <div class="pane-heading-row">
+                    <span>Vision capability packs</span>
+                    <span class="badge beta">local</span>
+                  </div>
+                  <p class="hint">Install Qwen VLM for captions and text replacement, and SAM for segmentation. Dependencies install automatically in order.</p>
+                  <div id="ai-local-capabilities-summary" class="ai-local-capabilities-summary" aria-label="Local AI family readiness"></div>
+                  <p id="ai-local-capability-packs-status" class="hint" aria-live="polite">Checking local AI capabilities...</p>
+                  <div id="ai-local-capability-packs-list" class="ai-local-capability-packs-list"></div>
+                </div>
+                <div class="field-block">
+                  <span>Download models from Hugging Face</span>
+                  <div id="ai-local-models-list" class="history-list"></div>
+                </div>
+                <div class="field-block">
+                  <strong>Custom Hugging Face file</strong>
+                  <label class="field-block" for="ai-local-model-custom-repo">
+                    <span>Repository</span>
+                    <input id="ai-local-model-custom-repo" type="text" class="input" placeholder="owner/repo" />
+                  </label>
+                  <label class="field-block" for="ai-local-model-custom-file">
+                    <span>File path</span>
+                    <input id="ai-local-model-custom-file" type="text" class="input" placeholder="model.gguf, vae.gguf, text_encoder.gguf, clip_l.gguf, or t5xxl.gguf" />
+                  </label>
+                  <label class="field-block" for="ai-local-model-custom-kind">
+                    <span>File type</span>
+                    <select id="ai-local-model-custom-kind" class="input">
+                      <option value="diffusion-model">Main diffusion model</option>
+                      <option value="vae">VAE</option>
+                      <option value="text-encoder">Text encoder</option>
+                      <option value="clip-l">CLIP-L</option>
+                      <option value="t5xxl">T5 XXL</option>
+                      <option value="image-encoder">Image encoder / CLIP vision</option>
+                      <option value="image-adapter">Image adapter / IP-Adapter</option>
+                    </select>
+                  </label>
+                  <button id="ai-local-model-custom-download-btn" class="secondary-btn" type="button"><i data-lucide="download"></i><span>Download custom file</span></button>
+                  <p id="ai-local-model-custom-hint" class="hint">Use this for repos that need separate VAE, text encoder, or image encoder GGUF files.</p>
+                </div>
+                </article>
+              </section>
+              <section class="ai-settings-panel" data-ai-settings-section="routing">
+                <div class="pane-heading-row">
+                  <h3>Task Routing</h3>
+                  <span class="badge beta">shared runtime</span>
+                </div>
+                <p class="hint">Select the provider and preferred model independently for each type of AI task.</p>
+                <label class="checkbox-label">
+                  <input id="ai-show-estimated-costs-checkbox" type="checkbox" />
+                  <span>Show estimated cost messaging when the provider reports or implies a cost</span>
+                </label>
+                <div id="ai-routing-grid" class="ai-routing-grid"></div>
+              </section>
             </div>
           </div>
           <div class="modal-footer">

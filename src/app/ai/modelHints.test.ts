@@ -5,40 +5,55 @@ describe("modelHints", () => {
   // ─── classifyOpenAiModel ────────────────────────────────────────────
 
   describe("classifyOpenAiModel", () => {
-    it("classifies gpt-image-1 as generation, inpainting, enhancement", () => {
-      expect(classifyOpenAiModel("gpt-image-1")).toEqual(["generation", "inpainting", "enhancement"]);
+    it("classifies gpt-image-1 for every OpenAI-supported family", () => {
+      expect(classifyOpenAiModel("gpt-image-1")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies gpt-image-1-hd as generation, inpainting, enhancement (prefix match)", () => {
-      expect(classifyOpenAiModel("gpt-image-1-hd")).toEqual(["generation", "inpainting", "enhancement"]);
+    it("classifies gpt-image-1-hd for every OpenAI-supported family (prefix match)", () => {
+      expect(classifyOpenAiModel("gpt-image-1-hd")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies dall-e-3 as generation only", () => {
-      expect(classifyOpenAiModel("dall-e-3")).toEqual(["generation"]);
+    it("classifies newer gpt-image variants for every OpenAI-supported family", () => {
+      expect(classifyOpenAiModel("gpt-image-2")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
+      expect(classifyOpenAiModel("gpt-image-1.5")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies dall-e-2 as generation only", () => {
-      expect(classifyOpenAiModel("dall-e-2")).toEqual(["generation"]);
+    it("classifies chatgpt-image-latest for every OpenAI-supported family", () => {
+      expect(classifyOpenAiModel("chatgpt-image-latest")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies gpt-4o as captioning, segmentation, inpainting, enhancement", () => {
-      expect(classifyOpenAiModel("gpt-4o")).toEqual(["captioning", "segmentation", "inpainting", "enhancement"]);
+    it("classifies dall-e-3 for every OpenAI-supported family", () => {
+      expect(classifyOpenAiModel("dall-e-3")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies gpt-4o-mini variant via prefix match", () => {
-      expect(classifyOpenAiModel("gpt-4o-mini")).toEqual(["captioning", "segmentation", "inpainting", "enhancement"]);
+    it("classifies dall-e-2 for every OpenAI-supported family", () => {
+      expect(classifyOpenAiModel("dall-e-2")).toEqual(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]);
     });
 
-    it("classifies gpt-4.1-mini as captioning, segmentation", () => {
-      expect(classifyOpenAiModel("gpt-4.1-mini")).toEqual(["captioning", "segmentation"]);
+    it("does not classify gpt-4o as an image model", () => {
+      expect(classifyOpenAiModel("gpt-4o")).toEqual([]);
     });
 
-    it("classifies gpt-4-turbo as captioning, segmentation", () => {
-      expect(classifyOpenAiModel("gpt-4-turbo")).toEqual(["captioning", "segmentation"]);
+    it("does not classify gpt-4o-mini as an image model", () => {
+      expect(classifyOpenAiModel("gpt-4o-mini")).toEqual([]);
     });
 
-    it("classifies gpt-4-vision-preview as captioning, segmentation", () => {
-      expect(classifyOpenAiModel("gpt-4-vision-preview")).toEqual(["captioning", "segmentation"]);
+    it("does not classify OpenAI audio, realtime, or transcribe variants as vision models", () => {
+      expect(classifyOpenAiModel("gpt-4o-transcribe")).toEqual([]);
+      expect(classifyOpenAiModel("gpt-4o-mini-transcribe")).toEqual([]);
+      expect(classifyOpenAiModel("gpt-4o-realtime-preview")).toEqual([]);
+    });
+
+    it("does not classify gpt-4.1-mini as an image model", () => {
+      expect(classifyOpenAiModel("gpt-4.1-mini")).toEqual([]);
+    });
+
+    it("does not classify gpt-4-turbo as an image model", () => {
+      expect(classifyOpenAiModel("gpt-4-turbo")).toEqual([]);
+    });
+
+    it("does not classify gpt-4-vision-preview as an image model", () => {
+      expect(classifyOpenAiModel("gpt-4-vision-preview")).toEqual([]);
     });
 
     it("classifies gpt-3.5-turbo as empty (no image capabilities)", () => {
@@ -56,8 +71,7 @@ describe("modelHints", () => {
     it("returns first matching hint (gpt-4o before gpt-4$)", () => {
       // gpt-4o matches the gpt-4o pattern, NOT the gpt-4$ exact pattern
       const result = classifyOpenAiModel("gpt-4o");
-      expect(result).toContain("captioning");
-      expect(result.length).toBeGreaterThan(0);
+      expect(result).toEqual([]);
     });
   });
 
@@ -66,6 +80,14 @@ describe("modelHints", () => {
   describe("getOpenAiModelDisplayName", () => {
     it("returns display name for gpt-image-1", () => {
       expect(getOpenAiModelDisplayName("gpt-image-1")).toBe("GPT Image 1");
+    });
+
+    it("returns generic display name for newer gpt-image variants", () => {
+      expect(getOpenAiModelDisplayName("gpt-image-2")).toBe("GPT Image");
+    });
+
+    it("returns display name for chatgpt-image-latest", () => {
+      expect(getOpenAiModelDisplayName("chatgpt-image-latest")).toBe("ChatGPT Image");
     });
 
     it("returns display name for gpt-4o variant", () => {

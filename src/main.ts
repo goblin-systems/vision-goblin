@@ -1539,7 +1539,8 @@ function registerEditorCommands() {
     clearRecent: documentWorkflowController.clearRecent,
     switchTool,
     openAiJobs: () => aiController.focusJobs(),
-    openAiSettings: () => aiController.focusSettings(),
+    openAiProviderSettings: (provider) => aiController.focusSettings(provider),
+    openAiTaskRoutingSettings: () => aiController.focusSettings("routing"),
     openGeneralSettings: () => openSettingsModal("general-settings-modal"),
     openKeyboardShortcuts: () => openSettingsModal("keyboard-shortcuts-modal"),
     openExportSettings: () => openSettingsModal("export-settings-modal"),
@@ -1560,6 +1561,7 @@ function registerEditorCommands() {
     openAiRestoreModal: () => aiEditingController.openRestoreModal(),
     runAiThumbnail: () => aiEditingController.generateThumbnail(),
     runAiFreeform: () => aiEditingController.freeformAi(),
+    runAiDescribeImage: () => aiEditingController.describeImage(),
     runAiAddShadow: () => aiEditingController.addShadow(),
     runAiRemoveShadow: () => aiEditingController.removeShadow(),
     runAiAddReflection: () => aiEditingController.addReflection(),
@@ -1680,8 +1682,6 @@ relightWorkflowController = createRelightWorkflowController({
   showToast,
   log: debugLog,
   saveDebugImage: saveAiDebugImage,
-  getPrimaryProviderIdForFamily: (family) => settings.ai.routing[family].primaryProviderId,
-  getPreferredModelForFamily: (family) => settings.ai.routing[family].preferredModel.trim() || undefined,
 });
 
 aiEditingController = createAiEditingController({

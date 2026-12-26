@@ -3,7 +3,7 @@ import type { DocumentState, Layer, RasterLayer } from "../../editor/types";
 import { installPixelCanvasMock, readPixel, setPixel } from "../../test/pixelCanvasMock";
 import type { AiController } from "./controller";
 import type { RelightWorkflowController } from "./relight/controller";
-import type { AiInpaintingTask, AiImageAsset, AiMaskAsset, AiSegmentationTask, AiTask, AiTextReplacementTask } from "./types";
+import type { AiCaptioningTask, AiGenerationTask, AiInpaintingTask, AiImageAsset, AiMaskAsset, AiSegmentationTask, AiTask, AiTextReplacementTask } from "./types";
 import type { AiJobRecord } from "./jobQueue";
 import type { AiTaskSuccess } from "./contracts";
 import type { LayerLocalBounds } from "../../editor/documents";
@@ -136,6 +136,13 @@ const editingSupportMocks = vi.hoisted(() => ({
     },
   })),
   buildGenerationTask: vi.fn(),
+  buildCaptioningTask: vi.fn((image: AiImageAsset, detail: "brief" | "detailed", prompt?: string): AiCaptioningTask => ({
+    id: "ai-caption-test",
+    family: "captioning",
+    prompt,
+    input: { image },
+    options: { detail },
+  })),
   buildTextReplacementTask: vi.fn((image: AiImageAsset, mask: AiMaskAsset, prompt: string): AiTextReplacementTask => ({
     id: "ai-text-replacement-test",
     family: "text-replacement",
@@ -191,7 +198,7 @@ const editingSupportMocks = vi.hoisted(() => ({
 
 const promptMocks = vi.hoisted(() => ({
   aiPromptText: vi.fn(async () => "test prompt"),
-  aiPromptTextWithInputScope: vi.fn(async (): Promise<{ prompt: string; inputScope: "selected-layers" | "visible-content" }> => ({ prompt: "test prompt", inputScope: "selected-layers" })),
+  aiPromptTextWithInputScope: vi.fn(async (): Promise<{ prompt: string; inputScope: "selected-layers" | "visible-content"; sendSelectionMask?: boolean }> => ({ prompt: "test prompt", inputScope: "selected-layers" })),
   aiPromptSelect: vi.fn(),
   aiPromptReviewText: vi.fn(async (): Promise<{ text: string } | null> => ({ text: "test prompt" })),
   aiPromptReviewTextPieces: vi.fn(async (title: string, message: string, pieces: Array<{ id: string; text: string }>) => pieces.map((piece) => ({ ...piece, text: `${piece.text} reviewed` }))),
@@ -199,6 +206,8 @@ const promptMocks = vi.hoisted(() => ({
   aiPromptEnhancement: vi.fn(),
   aiPromptRemoveBackgroundWithInputScope: vi.fn(),
   aiPromptThumbnailWithInputScope: vi.fn(),
+  aiPromptCaptionOptions: vi.fn(async () => ({ inputScope: "selected-layers" as const, detail: "brief" as const })),
+  aiPromptCaptionResult: vi.fn(async (text: string) => ({ text })),
 }));
 
 vi.mock("./editingSupport", () => editingSupportMocks);
@@ -490,6 +499,150 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
 
     const response = makeSuccessResponse();
     editingSupportMocks.waitForJob.mockResolvedValue(makeCompletedJob(response));
+  });
+
+  describe("freeformAi", () => {
+    function mockGenerationTask(): void {
+      editingSupportMocks.buildGenerationTask.mockImplementationOnce((
+        prompt: string,
+        width: number,
+        height: number,
+        referenceImages?: AiImageAsset[],
+      ): AiGenerationTask => ({
+        id: "ai-gen-test",
+        family: "generation",
+        prompt,
+        input: referenceImages?.length ? { referenceImages } : undefined,
+        options: { width, height, imageCount: 1 },
+      }));
+    }
+
+    it("offers and sends the current selection mask by default", async () => {
+      promptMocks.aiPromptTextWithInputScope.mockResolvedValueOnce({
+        prompt: "make it cinematic",
+        inputScope: "visible-content",
+        sendSelectionMask: true,
+      });
+      mockGenerationTask();
+      const { createAiEditingController } = await import("./editingController");
+      const saveDebugImage = vi.fn();
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log: vi.fn(),
+        saveDebugImage,
+      });
+
+      await controller.freeformAi();
+
+      expect(promptMocks.aiPromptTextWithInputScope).toHaveBeenCalledWith(
+        "AI: Freeform",
+        "Describe what you want the AI to do with this image",
+        "make it look vintage",
+        { selectionMaskOption: { visible: true, defaultChecked: true } },
+      );
+      expect(editingSupportMocks.buildGenerationTask).toHaveBeenCalledWith(
+        expect.stringContaining("make it cinematic"),
+        800,
+        600,
+        [
+          expect.objectContaining({ data: "data:image/png;base64,COMPOSITE" }),
+          expect.objectContaining({ data: "data:image/png;base64,MASK" }),
+        ],
+      );
+      expect(editingSupportMocks.buildGenerationTask.mock.calls[0][0]).toContain("selection mask");
+      expect(saveDebugImage).toHaveBeenCalledWith("data:image/png;base64,MASK", "AI freeform", "input", "selection-mask");
+    });
+
+    it("does not send the selection mask when unticked", async () => {
+      promptMocks.aiPromptTextWithInputScope.mockResolvedValueOnce({
+        prompt: "make it cinematic",
+        inputScope: "visible-content",
+        sendSelectionMask: false,
+      });
+      mockGenerationTask();
+      const { createAiEditingController } = await import("./editingController");
+
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+      });
+
+      await controller.freeformAi();
+
+      expect(editingSupportMocks.buildGenerationTask).toHaveBeenCalledWith(
+        "make it cinematic",
+        800,
+        600,
+        [expect.objectContaining({ data: "data:image/png;base64,COMPOSITE" })],
+      );
+    });
+  });
+
+  describe("describeImage", () => {
+    it("builds the requested scope, queues captioning, and reviews the caption artifact", async () => {
+      const response = makeCaptioningResponse("A person standing beside a red bicycle.");
+      editingSupportMocks.waitForJob.mockResolvedValueOnce(makeCompletedJob(response));
+      const { createAiEditingController } = await import("./editingController");
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast: vi.fn(),
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+      });
+
+      await controller.describeImage();
+
+      expect(editingSupportMocks.buildScopedCompositeImageAsset).toHaveBeenCalledWith(doc, "selected-layers");
+      expect(editingSupportMocks.buildCaptioningTask).toHaveBeenCalledWith(
+        expect.objectContaining({ data: "data:image/png;base64,SELECTED" }),
+        "brief",
+        expect.stringContaining("caption"),
+      );
+      expect(aiController.queueTask).toHaveBeenCalledWith(
+        { task: expect.objectContaining({ family: "captioning" }) },
+        "AI image captioning",
+      );
+      expect(promptMocks.aiPromptCaptionResult).toHaveBeenCalledWith("A person standing beside a red bicycle.");
+    });
+
+    it("rejects text artifacts that are not caption-role artifacts", async () => {
+      const response = makeCaptioningResponse("Wrong role");
+      response.artifacts[0] = { kind: "text", role: "message", text: "Wrong role" };
+      editingSupportMocks.waitForJob.mockResolvedValueOnce(makeCompletedJob(response));
+      const showToast = vi.fn();
+      const { createAiEditingController } = await import("./editingController");
+      const controller = createAiEditingController({
+        aiController,
+        getActiveDocument: () => doc,
+        getActiveLayer: () => layer,
+        renderCanvas: vi.fn(),
+        renderEditorState: vi.fn(),
+        showToast,
+        log: vi.fn(),
+        saveDebugImage: vi.fn(),
+      });
+
+      await controller.describeImage();
+
+      expect(showToast).toHaveBeenCalledWith("AI captioning returned no caption.", "error");
+      expect(promptMocks.aiPromptCaptionResult).not.toHaveBeenCalled();
+    });
   });
 
   describe("inpaintSelection", () => {
@@ -1911,7 +2064,8 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
       );
     });
 
-    it("blocks guided shadow generation when Gemini is not the primary inpainting provider", async () => {
+    it("runs guided shadow generation when OpenAI is the primary inpainting provider", async () => {
+      const startAiMaskSession = vi.fn(async () => makeMaskSessionResult());
       const showToast = vi.fn();
       const { createAiEditingController } = await import("./editingController");
 
@@ -1924,16 +2078,14 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
         showToast,
         log: vi.fn(),
         saveDebugImage: vi.fn(),
+        startAiMaskSession,
         getPrimaryProviderIdForFamily: () => "openai-compatible",
       });
 
       await controller.addShadow();
 
-      expect(showToast).toHaveBeenCalledWith(
-        "AI Add Shadow currently requires Google Gemini as the primary inpainting provider.",
-        "error",
-      );
-      expect(aiController.queueTask).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith("Shadow applied.", "success");
+      expect(aiController.queueTask).toHaveBeenCalledWith(expect.objectContaining({ fallbackPolicy: "forbid" }), "AI shadow generation");
     });
 
     it("uses approximate guide language for natural shadow generation without inventing objects", async () => {
@@ -2149,7 +2301,8 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
       );
     });
 
-    it("blocks remove shadow when Gemini is not the primary inpainting provider", async () => {
+    it("runs remove shadow when OpenAI is the primary inpainting provider", async () => {
+      const startAiMaskSession = vi.fn(async () => makeMaskSessionResult({ guideMode: "shadow-remove" }));
       const showToast = vi.fn();
       const { createAiEditingController } = await import("./editingController");
 
@@ -2162,16 +2315,14 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
         showToast,
         log: vi.fn(),
         saveDebugImage: vi.fn(),
+        startAiMaskSession,
         getPrimaryProviderIdForFamily: () => "openai-compatible",
       });
 
       await controller.removeShadow();
 
-      expect(showToast).toHaveBeenCalledWith(
-        "AI Remove Shadow currently requires Google Gemini as the primary inpainting provider.",
-        "error",
-      );
-      expect(aiController.queueTask).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith("Shadow removal applied.", "success");
+      expect(aiController.queueTask).toHaveBeenCalledWith(expect.objectContaining({ fallbackPolicy: "forbid" }), "AI shadow removal");
     });
   });
 
@@ -2347,7 +2498,8 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
       expect(aiController.queueTask).not.toHaveBeenCalled();
     });
 
-    it("blocks move object when Gemini is not the primary inpainting provider", async () => {
+    it("runs move object when OpenAI is the primary inpainting provider", async () => {
+      const startAiMaskSession = vi.fn(async () => makeMaskSessionResult({ guideMode: "move-object" }));
       const showToast = vi.fn();
       const { createAiEditingController } = await import("./editingController");
 
@@ -2360,16 +2512,14 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
         showToast,
         log: vi.fn(),
         saveDebugImage: vi.fn(),
+        startAiMaskSession,
         getPrimaryProviderIdForFamily: () => "openai-compatible",
       });
 
       await controller.moveObject();
 
-      expect(showToast).toHaveBeenCalledWith(
-        "AI Move Object currently requires Google Gemini as the primary inpainting provider.",
-        "error",
-      );
-      expect(aiController.queueTask).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith("Object moved.", "success");
+      expect(aiController.queueTask).toHaveBeenCalledWith(expect.objectContaining({ fallbackPolicy: "forbid" }), "AI move object");
     });
 
     it("uses move-object prompt semantics and logs metadata", async () => {
@@ -2522,7 +2672,11 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
       expect(editingSupportMocks.replaceLayerWithCanvas).toHaveBeenCalledTimes(1);
     });
 
-    it("blocks clone object when Gemini is not the primary inpainting provider", async () => {
+    it("runs clone object when OpenAI is the primary inpainting provider", async () => {
+      const startAiMaskSession = vi.fn(async () => makeMaskSessionResult({ guideMode: "clone-object" }));
+      editingSupportMocks.splitMaskIntoConnectedComponents.mockReturnValueOnce([
+        { canvas: document.createElement("canvas"), bounds: { x: 10, y: 10, width: 12, height: 12 }, pixelCount: 80 },
+      ]);
       const showToast = vi.fn();
       const { createAiEditingController } = await import("./editingController");
 
@@ -2535,16 +2689,14 @@ describe("AI editing controller – inpainting coordinate alignment", () => {
         showToast,
         log: vi.fn(),
         saveDebugImage: vi.fn(),
+        startAiMaskSession,
         getPrimaryProviderIdForFamily: () => "openai-compatible",
       });
 
       await controller.cloneObject();
 
-      expect(showToast).toHaveBeenCalledWith(
-        "AI Clone Object currently requires Google Gemini as the primary inpainting provider.",
-        "error",
-      );
-      expect(aiController.queueTask).not.toHaveBeenCalled();
+      expect(showToast).toHaveBeenCalledWith("Object cloned.", "success");
+      expect(aiController.queueTask).toHaveBeenCalledWith(expect.objectContaining({ fallbackPolicy: "forbid" }), "AI clone object");
     });
   });
 

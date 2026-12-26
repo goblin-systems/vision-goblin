@@ -46,7 +46,12 @@ function renderRecentMenuList(containerId: string, items: string[], navPrefix: s
     button.type = "button";
     button.className = "nav-option recent-menu-item";
     button.dataset.navId = `${navPrefix}:${index}`;
-    button.innerHTML = `<span class="nav-option-label">${io.fileNameFromPath(path)}</span>`;
+    // Filenames come from arbitrary filesystem paths (macOS/Linux allow '<' etc.),
+    // so set them as text, never as interpolated HTML.
+    const label = document.createElement("span");
+    label.className = "nav-option-label";
+    label.textContent = io.fileNameFromPath(path);
+    button.appendChild(label);
     button.title = path;
     container.appendChild(button);
   });

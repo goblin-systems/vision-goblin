@@ -1,6 +1,8 @@
 import { applyIcons, openModal } from "@goblin-systems/goblin-design-system";
+import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { byId } from "../dom";
-import { AI_PROVIDER_IDS, type AiProviderId } from "./config";
+import { AI_PROVIDER_IDS, type AiProviderId, type LocalImageBackend } from "./config";
 import { clearAiProviderSecret, getAiProviderSecret, hasAiProviderSecret, storeAiProviderSecret } from "./secureStore";
 import { createAiJobQueue, type AiJobQueue, type AiJobRecord } from "./jobQueue";
 import { createAiPlatformRuntime, type AiPlatformRuntime, type AiRuntimeTaskRequest } from "./runtime";
@@ -9,6 +11,38 @@ import type { VisionSettings } from "../../settings";
 import { createCredentialStatusStore } from "./credentialStatus";
 import { createModelDiscoveryService, type ModelDiscoveryService } from "./modelDiscovery";
 import { openAiJobInspectionModal } from "./inspectionModal";
+import {
+  cancelLocalImageModelDownload,
+  downloadLocalImageModel,
+  listLocalImageModels,
+  type LocalImageDownloadProgress,
+  type LocalImageModelInfo,
+  type LocalImageModelKind,
+} from "./localImageModels";
+import {
+  getLocalImageRuntimeStatus,
+  installLocalImageRuntime,
+  type LocalImageRuntimeStatus,
+} from "./localImageRuntime";
+import {
+  buildCapabilityPackInstallPlan,
+  capabilityPackDownloadSize,
+  getLocalAiCapabilities,
+  installLocalCapabilityPackWithDependencies,
+  listLocalCapabilityPackCatalog,
+  type LocalAiCapabilityStatus,
+  type LocalCapabilityPackManifest,
+} from "./localCapabilityPacks";
+
+interface LocalCapabilityInstallProgress {
+  packId: string;
+  artifactFileName: string;
+  downloaded: number;
+  total: number;
+  status: "downloading" | "done" | "error";
+}
+
+export type AiSettingsSection = "openai" | "gemini" | "local-ai" | "routing";
 
 export interface AiControllerDeps {
   getSettings: () => VisionSettings;
@@ -20,7 +54,7 @@ export interface AiControllerDeps {
 export interface AiController {
   bind(): void;
   render(): void;
-  focusSettings(): Promise<void>;
+  focusSettings(section?: AiSettingsSection): Promise<void>;
   focusJobs(): Promise<void>;
   subscribeJobs(listener: () => void): () => void;
   getJob(jobId: string): AiJobRecord | null;
@@ -35,11 +69,15 @@ export function createAiController(deps: AiControllerDeps): AiController {
     getProviderSecret: async (providerId) => {
       return getAiProviderSecret(providerId);
     },
+    localImageInvoke: invoke,
     log: deps.log,
   });
   const queue: AiJobQueue = createAiJobQueue(runtime);
   const credentialStatus = createCredentialStatusStore({
-    loadStatus: async (providerId) => await hasAiProviderSecret(providerId),
+    loadStatus: async (providerId) => {
+      const provider = runtime.listProviders().find((item) => item.id === providerId);
+      return provider?.requiresSecureKey === false ? true : await hasAiProviderSecret(providerId);
+    },
     onChange: () => render(),
     log: deps.log,
   });
@@ -51,6 +89,16 @@ export function createAiController(deps: AiControllerDeps): AiController {
 
   /** Tracks provider IDs whose completed validations have already triggered discovery. */
   const discoveryTriggeredForValidation = new Set<string>();
+  const localModelDownloadIds = new Set<string>();
+  const localModelDownloadProgress = new Map<string, LocalImageDownloadProgress>();
+  let localModels: LocalImageModelInfo[] = [];
+  let localRuntimeStatus: LocalImageRuntimeStatus | null = null;
+  let localRuntimeInstalling = false;
+  let localCapabilityCatalog: LocalCapabilityPackManifest[] = [];
+  let localCapabilities: LocalAiCapabilityStatus[] | null = null;
+  let localCapabilityInstallingPackId: string | null = null;
+  const localCapabilityInstallProgress = new Map<string, LocalCapabilityInstallProgress>();
+  let localCapabilityStatusMessage = "Checking local AI capabilities...";
 
   queue.subscribe(() => {
     render();
@@ -110,7 +158,9 @@ export function createAiController(deps: AiControllerDeps): AiController {
       const primarySelect = document.createElement("select");
       primarySelect.dataset.aiRouteFamily = family;
       primarySelect.dataset.aiRouteField = "primary";
-      AI_PROVIDER_IDS.forEach((providerId) => primarySelect.appendChild(buildProviderOption(providerId, family)));
+      AI_PROVIDER_IDS
+        .filter((providerId) => runtime.listProviders().find((provider) => provider.id === providerId)?.supportedFamilies.includes(family))
+        .forEach((providerId) => primarySelect.appendChild(buildProviderOption(providerId, family)));
       primarySelect.value = settings.routing[family].primaryProviderId;
       primaryField.appendChild(primarySelect);
       row.appendChild(primaryField);
@@ -155,16 +205,28 @@ export function createAiController(deps: AiControllerDeps): AiController {
 
   function renderProviderStatuses() {
     for (const providerId of AI_PROVIDER_IDS) {
+      const domProviderId = providerDomId(providerId);
+      if (!document.getElementById(`ai-provider-${domProviderId}-status`)) {
+        continue;
+      }
+      const provider = runtime.listProviders().find((item) => item.id === providerId);
+      if (provider?.requiresSecureKey === false) {
+        byId<HTMLElement>(`ai-provider-${domProviderId}-secret-status`).textContent = "No API key required.";
+        byId<HTMLElement>(`ai-provider-${domProviderId}-status`).textContent = providerId === "local-ai"
+          ? localProviderReadinessText()
+          : getLatestValidation(providerId)?.message ?? "Not checked yet.";
+        continue;
+      }
       const credentialStored = credentialStatus.get(providerId);
       const credentialHint = credentialStored === undefined
         ? "Checking secure storage..."
         : credentialStored
           ? "API key stored securely."
           : "No key stored.";
-      byId<HTMLElement>(`ai-provider-${providerId}-secret-status`).textContent = credentialHint;
+      byId<HTMLElement>(`ai-provider-${domProviderId}-secret-status`).textContent = credentialHint;
 
       const validation = getLatestValidation(providerId);
-      const statusEl = byId<HTMLElement>(`ai-provider-${providerId}-status`);
+      const statusEl = byId<HTMLElement>(`ai-provider-${domProviderId}-status`);
       if (!validation) {
         statusEl.textContent = "Not checked yet.";
         continue;
@@ -179,8 +241,22 @@ export function createAiController(deps: AiControllerDeps): AiController {
     const settings = deps.getSettings().ai;
     byId<HTMLInputElement>("ai-show-estimated-costs-checkbox").checked = settings.showEstimatedCosts;
     for (const providerId of AI_PROVIDER_IDS) {
-      byId<HTMLInputElement>(`ai-provider-${providerId}-enabled`).checked = settings.providers[providerId].enabled;
-      byId<HTMLInputElement>(`ai-provider-${providerId}-endpoint`).value = settings.providers[providerId].endpoint;
+      const domProviderId = providerDomId(providerId);
+      if (!document.getElementById(`ai-provider-${domProviderId}-enabled`)) {
+        continue;
+      }
+      byId<HTMLInputElement>(`ai-provider-${domProviderId}-enabled`).checked = settings.providers[providerId].enabled;
+      byId<HTMLInputElement>(`ai-provider-${domProviderId}-endpoint`).value = settings.providers[providerId].endpoint;
+    }
+    if (document.getElementById("ai-provider-local-stable-diffusion-cpp-extra-args")) {
+      const local = settings.providers["local-ai"];
+      byId<HTMLInputElement>("ai-provider-local-stable-diffusion-cpp-executable-path").value = local.executablePath ?? "";
+      byId<HTMLSelectElement>("ai-provider-local-stable-diffusion-cpp-backend").value = local.backend ?? "auto";
+      byId<HTMLInputElement>("ai-provider-local-stable-diffusion-cpp-extra-args").value = local.extraArgs ?? "";
+      renderLocalModelSelectionSummary();
+      renderLocalModelsList();
+      renderLocalRuntimeStatus();
+      renderLocalCapabilityPacks();
     }
     renderRoutingGrid();
     renderProviderStatuses();
@@ -333,19 +409,28 @@ export function createAiController(deps: AiControllerDeps): AiController {
       return;
     }
 
+    let selectedProviderId: AiProviderId | null = null;
     await updateAiSettings((current) => {
       const next = structuredClone(current);
       if (field === "primary" && target instanceof HTMLSelectElement) {
-        next.routing[family].primaryProviderId = target.value as AiProviderId;
+        selectedProviderId = target.value as AiProviderId;
+        const route = next.routing[family];
+        route.preferredModels[route.primaryProviderId] = route.preferredModel;
+        route.primaryProviderId = selectedProviderId;
+        route.preferredModel = route.preferredModels[selectedProviderId] ?? "";
         next.routing[family].fallbackProviderIds = next.routing[family].fallbackProviderIds.filter(
           (providerId) => providerId !== next.routing[family].primaryProviderId,
         );
       }
       if (field === "model" && (target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) {
         next.routing[family].preferredModel = target.value;
+        next.routing[family].preferredModels[next.routing[family].primaryProviderId] = target.value;
       }
       return next;
     });
+    if (selectedProviderId) {
+      await triggerDiscovery(selectedProviderId);
+    }
   }
 
   async function saveProviderSecret(providerId: AiProviderId) {
@@ -380,12 +465,421 @@ export function createAiController(deps: AiControllerDeps): AiController {
     }
   }
 
-  async function focusSettings() {
+  async function focusSettings(section: AiSettingsSection = "routing") {
+    const copy = {
+      openai: ["AI Provider: OpenAI Compatible", "Configure the remote OpenAI-compatible endpoint, credential, and connection status."],
+      gemini: ["AI Provider: Google Gemini", "Configure the Google Gemini endpoint, credential, and connection status."],
+      "local-ai": ["AI Provider: Local AI", "Configure local inference, runtimes, models, and capability packs."],
+      routing: ["AI Task Routing", "Choose the provider and preferred model used by each AI task family."],
+    } satisfies Record<AiSettingsSection, [string, string]>;
+    byId<HTMLElement>("ai-settings-title").textContent = copy[section][0];
+    byId<HTMLElement>("ai-settings-description").textContent = copy[section][1];
+    for (const panel of document.querySelectorAll<HTMLElement>("[data-ai-settings-section]")) {
+      panel.hidden = panel.dataset.aiSettingsSection !== section;
+    }
     openModal({ backdrop: byId<HTMLElement>("ai-settings-modal") });
   }
 
   async function focusJobs() {
     requestAnimationFrame(() => byId<HTMLElement>("ai-jobs-panel").scrollIntoView({ block: "nearest" }));
+  }
+
+  async function refreshLocalModels() {
+    try {
+      localModels = await listLocalImageModels();
+      await triggerDiscovery("local-ai");
+    } catch (error) {
+      deps.log(`Failed to list local image models: ${toErrorMessage(error)}`, "ERROR");
+      deps.showToast(`Failed to list local image models: ${toErrorMessage(error)}`, "error");
+    }
+  }
+
+  async function refreshLocalRuntime() {
+    try {
+      const backend = deps.getSettings().ai.providers["local-ai"].backend ?? "auto";
+      localRuntimeStatus = await getLocalImageRuntimeStatus(backend);
+    } catch (error) {
+      localRuntimeStatus = null;
+      deps.log(`Failed to inspect local image runtime: ${toErrorMessage(error)}`, "WARN");
+    }
+    renderLocalRuntimeStatus();
+    renderLocalCapabilitySummary();
+    renderProviderStatuses();
+  }
+
+  async function refreshLocalCapabilities() {
+    const host = document.getElementById("ai-local-capability-packs-list");
+    if (!host) return;
+    localCapabilityStatusMessage = "Checking local AI capabilities...";
+    renderLocalCapabilityPacks();
+    try {
+      const backend = deps.getSettings().ai.providers["local-ai"].backend ?? "auto";
+      [localCapabilityCatalog, localCapabilities] = await Promise.all([
+        listLocalCapabilityPackCatalog(backend),
+        getLocalAiCapabilities(),
+      ]);
+      localCapabilityStatusMessage = "Capability pack catalog is up to date.";
+    } catch (error) {
+      localCapabilityStatusMessage = `Capability status unavailable: ${toErrorMessage(error)}`;
+      deps.log(`Failed to load local AI capability packs: ${toErrorMessage(error)}`, "WARN");
+    }
+    renderLocalCapabilityPacks();
+    renderProviderStatuses();
+    applyIcons();
+  }
+
+  function renderLocalCapabilityPacks() {
+    const list = document.getElementById("ai-local-capability-packs-list");
+    if (!list) return;
+    const status = document.getElementById("ai-local-capability-packs-status");
+    if (status) status.textContent = localCapabilityStatusMessage;
+    list.innerHTML = "";
+
+    for (const pack of localCapabilityCatalog) {
+      const row = document.createElement("article");
+      row.className = "ai-capability-pack-row";
+      row.dataset.localCapabilityPackId = pack.id;
+
+      const heading = document.createElement("div");
+      heading.className = "pane-heading-row";
+      const title = document.createElement("strong");
+      title.textContent = capabilityPackTitle(pack);
+      const ready = pack.families.every((family) => localCapabilities?.find((status) => status.family === family)?.ready);
+      const badge = document.createElement("span");
+      badge.className = `badge ${ready ? "success" : "beta"}`;
+      badge.textContent = ready ? "ready" : "not installed";
+      heading.append(title, badge);
+
+      const model = document.createElement("div");
+      model.className = "ai-capability-pack-model";
+      model.textContent = pack.model;
+
+      const familyBadges = buildTaskFamilyBadges(pack.families);
+
+      const plan = safeCapabilityInstallPlan(pack.id);
+      const totalSize = plan.reduce((total, plannedPack) => total + capabilityPackDownloadSize(plannedPack), 0);
+      const details = document.createElement("div");
+      details.className = "hint";
+      details.textContent = `${formatCapabilityDownloadSize(totalSize || capabilityPackDownloadSize(pack))}${plan.length > 1 ? " including dependencies" : " download"}`;
+
+      if (pack.dependencies.length) {
+        const dependencies = document.createElement("div");
+        dependencies.className = "hint";
+        dependencies.textContent = `Installs first: ${pack.dependencies.map((id) => capabilityPackTitle(localCapabilityCatalog.find((candidate) => candidate.id === id))).join(", ")}.`;
+        row.append(heading, model, familyBadges, details, dependencies);
+      } else {
+        row.append(heading, model, familyBadges, details);
+      }
+
+      const installProgress = localCapabilityInstallProgress.get(pack.id);
+      if (installProgress && installProgress.status === "downloading") {
+        row.appendChild(buildDownloadProgress(
+          installProgress.downloaded,
+          installProgress.total,
+          installProgress.artifactFileName ? `Downloading ${installProgress.artifactFileName}` : "Downloading model pack",
+        ));
+      }
+
+      const provenance = document.createElement("p");
+      provenance.className = "hint ai-capability-pack-provenance";
+      provenance.textContent = pack.provenance;
+      row.appendChild(provenance);
+
+      const licenses = document.createElement("div");
+      licenses.className = "ai-capability-pack-licenses";
+      licenses.append("Licenses: ");
+      for (const [index, license] of pack.licenses.entries()) {
+        if (index) licenses.append(" · ");
+        const link = document.createElement("a");
+        link.href = license.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = `${license.name} (${license.spdxId})`;
+        licenses.appendChild(link);
+      }
+      row.appendChild(licenses);
+
+      const planNeedsAcceptance = plan.some((plannedPack) => plannedPack.licenses.some((license) => license.requiresAcceptance));
+      if (planNeedsAcceptance && !ready) {
+        const acceptance = document.createElement("label");
+        acceptance.className = "checkbox-label";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.localCapabilityLicenseAccepted = pack.id;
+        const copy = document.createElement("span");
+        copy.textContent = "I accept the required licenses for this pack and its dependencies.";
+        acceptance.append(checkbox, copy);
+        row.appendChild(acceptance);
+      }
+
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary-btn slim-btn";
+      button.dataset.localCapabilityInstall = pack.id;
+      button.disabled = ready || localCapabilityInstallingPackId !== null;
+      if (localCapabilityInstallingPackId === pack.id) button.classList.add("is-loading");
+      button.innerHTML = `<i data-lucide="${ready ? "check" : "download"}"></i><span>${ready ? "Installed" : "Install"}</span>`;
+      row.appendChild(button);
+      list.appendChild(row);
+    }
+    renderLocalCapabilitySummary();
+  }
+
+  function renderLocalCapabilitySummary() {
+    const summary = document.getElementById("ai-local-capabilities-summary");
+    if (!summary) return;
+    summary.innerHTML = "";
+    for (const family of AI_TASK_FAMILIES) {
+      const item = document.createElement("span");
+      const readiness = localFamilyReadiness(family);
+      item.className = `ai-capability-family-status ${readiness === "ready" ? "is-ready" : readiness === "checking" ? "is-checking" : "is-missing"}`;
+      item.textContent = `${titleCaseFamily(family)}: ${readiness === "ready" ? "Ready" : readiness === "checking" ? "Checking" : "Setup required"}`;
+      summary.appendChild(item);
+    }
+  }
+
+  async function installLocalCapabilityPack(packId: string, licenseAccepted: boolean) {
+    if (localCapabilityInstallingPackId || !localCapabilities) return;
+    const installPlan = safeCapabilityInstallPlan(packId);
+    localCapabilityInstallingPackId = packId;
+    for (const pack of installPlan) {
+      localCapabilityInstallProgress.delete(pack.id);
+    }
+    localCapabilityStatusMessage = `Installing ${capabilityPackTitle(localCapabilityCatalog.find((pack) => pack.id === packId))}...`;
+    renderLocalCapabilityPacks();
+    try {
+      const backend = deps.getSettings().ai.providers["local-ai"].backend ?? "auto";
+      localCapabilities = await installLocalCapabilityPackWithDependencies({
+        packId,
+        backend,
+        licenseAccepted,
+        catalog: localCapabilityCatalog,
+        capabilities: localCapabilities,
+        onInstalling: (pack, index, total) => {
+          localCapabilityStatusMessage = `Installing ${capabilityPackTitle(pack)} (${index + 1}/${total})...`;
+          renderLocalCapabilityPacks();
+        },
+      });
+      localCapabilityStatusMessage = "Capability pack installation complete.";
+      deps.showToast("Local AI capability pack installed.", "success");
+      discovery.clearCache("local-ai");
+    } catch (error) {
+      localCapabilityStatusMessage = `Capability pack installation failed: ${toErrorMessage(error)}`;
+      deps.log(localCapabilityStatusMessage, "ERROR");
+      deps.showToast(localCapabilityStatusMessage, "error");
+    } finally {
+      localCapabilityInstallingPackId = null;
+      for (const pack of installPlan) {
+        localCapabilityInstallProgress.delete(pack.id);
+      }
+      renderLocalCapabilityPacks();
+      renderProviderStatuses();
+      applyIcons();
+    }
+  }
+
+  function safeCapabilityInstallPlan(packId: string): LocalCapabilityPackManifest[] {
+    try {
+      return buildCapabilityPackInstallPlan(packId, localCapabilityCatalog, localCapabilities ?? []);
+    } catch {
+      return localCapabilityCatalog.filter((pack) => pack.id === packId);
+    }
+  }
+
+  function localFamilyReadiness(family: AiTaskFamily): "ready" | "missing" | "checking" {
+    if (family === "generation" || family === "inpainting" || family === "enhancement") {
+      const hasModel = !!deps.getSettings().ai.providers["local-ai"].modelPath?.trim();
+      if (!hasModel) return "missing";
+      return localRuntimeStatus === null ? "checking" : localRuntimeStatus.installed ? "ready" : "missing";
+    }
+    if (localCapabilities === null) return "checking";
+    return localCapabilities.find((status) => status.family === family)?.ready ? "ready" : "missing";
+  }
+
+  function localProviderReadinessText(): string {
+    return AI_TASK_FAMILIES
+      .map((family) => `${titleCaseFamily(family)}: ${localFamilyReadiness(family) === "ready" ? "ready" : localFamilyReadiness(family) === "checking" ? "checking" : "setup required"}`)
+      .join(" · ");
+  }
+
+  function capabilityPackTitle(pack: LocalCapabilityPackManifest | undefined): string {
+    if (!pack) return "Unknown capability pack";
+    return pack.families.includes("segmentation") ? "SAM segmentation" : "Qwen VLM";
+  }
+
+  function renderLocalRuntimeStatus() {
+    const status = document.getElementById("ai-local-runtime-status");
+    const button = document.getElementById("ai-local-runtime-install-btn") as HTMLButtonElement | null;
+    if (!status || !button) return;
+    button.disabled = localRuntimeInstalling;
+    const label = button.querySelector("span");
+    if (localRuntimeInstalling) {
+      status.textContent = "Downloading and verifying the local inference runtime...";
+      if (label) label.textContent = "Installing...";
+      return;
+    }
+    if (!localRuntimeStatus) {
+      status.textContent = "Runtime status is unavailable.";
+      if (label) label.textContent = "Install runtime";
+      return;
+    }
+    if (localRuntimeStatus.installed) {
+      status.textContent = `${titleCaseFamily(localRuntimeStatus.backend)} runtime ${localRuntimeStatus.version} is installed.`;
+      if (label) label.textContent = "Reinstall runtime";
+      return;
+    }
+    status.textContent = `${titleCaseFamily(localRuntimeStatus.backend)} runtime required (${formatBytes(localRuntimeStatus.downloadSizeBytes)} download).`;
+    if (label) label.textContent = "Install runtime";
+  }
+
+  async function installSelectedLocalRuntime() {
+    const backend = deps.getSettings().ai.providers["local-ai"].backend ?? "auto";
+    localRuntimeInstalling = true;
+    renderLocalRuntimeStatus();
+    try {
+      localRuntimeStatus = await installLocalImageRuntime(backend);
+      deps.showToast(`${titleCaseFamily(localRuntimeStatus.backend)} local inference runtime installed.`, "success");
+    } catch (error) {
+      deps.showToast(`Runtime install failed: ${toErrorMessage(error)}`, "error");
+    } finally {
+      localRuntimeInstalling = false;
+      renderLocalRuntimeStatus();
+    }
+  }
+
+  function renderLocalModelsList() {
+    const list = byId<HTMLElement>("ai-local-models-list");
+    list.innerHTML = "";
+    if (localModels.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "ai-jobs-empty";
+      empty.textContent = "Refresh to show default and downloaded local image models.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const model of localModels) {
+      const row = document.createElement("div");
+      row.className = "history-row ai-local-model-row";
+      row.dataset.localModelId = model.id;
+      const title = document.createElement("strong");
+      title.textContent = model.label;
+      const meta = document.createElement("div");
+      meta.className = "ai-job-note";
+      meta.textContent = [kindLabel(model.kind), model.installed && model.path ? model.path : model.repo ? `hf.co/${model.repo}` : null]
+        .filter(Boolean)
+        .join(" - ");
+      const familyBadges = buildTaskFamilyBadges(localImageModelFamilies(model.kind));
+      const actions = document.createElement("div");
+      actions.className = "ai-job-actions";
+      if (model.installed && model.path) {
+        actions.appendChild(localModelAction(model, "use", useLabel(model.kind), "check"));
+      } else if (localModelDownloadIds.has(model.id)) {
+        actions.appendChild(localModelAction(model, "cancel", "Cancel", "x"));
+      } else if (model.repo) {
+        actions.appendChild(localModelAction(model, "download", "Download", "download"));
+      }
+      row.append(title, familyBadges, meta);
+      if (localModelDownloadIds.has(model.id)) {
+        const progress = localModelDownloadProgress.get(model.id);
+        row.appendChild(buildDownloadProgress(
+          progress?.downloaded ?? 0,
+          progress?.total ?? model.approxSizeBytes,
+          "Downloading model",
+          "ai-local-model-progress",
+        ));
+      }
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  }
+
+  function renderLocalModelSelectionSummary() {
+    const host = document.getElementById("ai-local-model-selection-summary");
+    if (!host) return;
+    const local = deps.getSettings().ai.providers["local-ai"];
+    const selected = [
+      local.modelPath ? `Model: ${local.modelPath}` : null,
+      local.vaePath ? `VAE: ${local.vaePath}` : null,
+      local.textEncoderPath ? `Text encoder: ${local.textEncoderPath}` : null,
+      local.clipLPath ? `CLIP-L: ${local.clipLPath}` : null,
+      local.t5xxlPath ? `T5 XXL: ${local.t5xxlPath}` : null,
+      local.imageEncoderPath ? `Image encoder: ${local.imageEncoderPath}` : null,
+      local.imageAdapterPath ? `Image adapter: ${local.imageAdapterPath}` : null,
+    ].filter(Boolean);
+    host.textContent = selected.length ? selected.join(" | ") : "No local model selected yet.";
+  }
+
+  function localModelAction(model: LocalImageModelInfo, action: string, label: string, icon: string) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary-btn slim-btn";
+    button.dataset.localModelAction = action;
+    button.dataset.localModelId = model.id;
+    button.innerHTML = `<i data-lucide="${icon}"></i><span>${label}</span>`;
+    return button;
+  }
+
+  function kindLabel(kind: LocalImageModelKind): string {
+    switch (kind) {
+      case "diffusion-model": return "Main model";
+      case "vae": return "VAE";
+      case "text-encoder": return "Text encoder";
+      case "clip-l": return "CLIP-L";
+      case "t5xxl": return "T5 XXL";
+      case "image-encoder": return "Image encoder";
+      case "image-adapter": return "Image adapter";
+    }
+  }
+
+  function useLabel(kind: LocalImageModelKind): string {
+    return kind === "diffusion-model" ? "Use model" : `Use ${kindLabel(kind)}`;
+  }
+
+  async function useLocalModel(model: LocalImageModelInfo) {
+    if (!model.path) return;
+    const key = localModelSettingsKey(model.kind);
+    await updateAiSettings((current) => ({
+      ...current,
+      providers: {
+        ...current.providers,
+        "local-ai": {
+          ...current.providers["local-ai"],
+          [key]: model.path,
+        },
+      },
+    }), `Selected ${model.label}.`);
+  }
+
+  function localModelSettingsKey(kind: LocalImageModelKind): "modelPath" | "vaePath" | "textEncoderPath" | "clipLPath" | "t5xxlPath" | "imageEncoderPath" | "imageAdapterPath" {
+    if (kind === "diffusion-model") return "modelPath";
+    if (kind === "vae") return "vaePath";
+    if (kind === "clip-l") return "clipLPath";
+    if (kind === "t5xxl") return "t5xxlPath";
+    if (kind === "image-encoder") return "imageEncoderPath";
+    if (kind === "image-adapter") return "imageAdapterPath";
+    return "textEncoderPath";
+  }
+
+  async function startLocalModelDownload(model: LocalImageModelInfo) {
+    if (!localModels.some((candidate) => candidate.id === model.id)) {
+      localModels.push(model);
+    }
+    localModelDownloadIds.add(model.id);
+    localModelDownloadProgress.delete(model.id);
+    render();
+    try {
+      await downloadLocalImageModel({ id: model.id, repo: model.repo, file: model.file, kind: model.kind });
+      deps.showToast("Local image model downloaded.", "success");
+    } catch (error) {
+      const message = toErrorMessage(error);
+      if (message !== "cancelled") {
+        deps.showToast(`Download failed: ${message}`, "error");
+      }
+    } finally {
+      localModelDownloadIds.delete(model.id);
+      localModelDownloadProgress.delete(model.id);
+      await refreshLocalModels();
+    }
   }
 
   function queueValidation(providerId: AiProviderId) {
@@ -406,7 +900,11 @@ export function createAiController(deps: AiControllerDeps): AiController {
   }
 
   function bindProviderCard(providerId: AiProviderId) {
-    byId<HTMLInputElement>(`ai-provider-${providerId}-enabled`).addEventListener("change", async (event) => {
+    const domProviderId = providerDomId(providerId);
+    if (!document.getElementById(`ai-provider-${domProviderId}-enabled`)) {
+      return;
+    }
+    byId<HTMLInputElement>(`ai-provider-${domProviderId}-enabled`).addEventListener("change", async (event) => {
       const enabled = (event.currentTarget as HTMLInputElement).checked;
       await updateAiSettings((current) => ({
         ...current,
@@ -425,7 +923,7 @@ export function createAiController(deps: AiControllerDeps): AiController {
       }
     });
 
-    byId<HTMLInputElement>(`ai-provider-${providerId}-endpoint`).addEventListener("change", async (event) => {
+    byId<HTMLInputElement>(`ai-provider-${domProviderId}-endpoint`).addEventListener("change", async (event) => {
       await updateAiSettings((current) => ({
         ...current,
         providers: {
@@ -438,15 +936,52 @@ export function createAiController(deps: AiControllerDeps): AiController {
       }));
     });
 
-    byId<HTMLButtonElement>(`ai-provider-${providerId}-save-secret-btn`).addEventListener("click", () => {
+    if (providerId === "local-ai") {
+      bindLocalPathField("ai-provider-local-stable-diffusion-cpp-executable-path", "executablePath");
+      byId<HTMLSelectElement>("ai-provider-local-stable-diffusion-cpp-backend").addEventListener("change", async (event) => {
+        const backend = (event.currentTarget as HTMLSelectElement).value as LocalImageBackend;
+        await updateAiSettings((current) => ({
+          ...current,
+          providers: {
+            ...current.providers,
+            "local-ai": {
+              ...current.providers["local-ai"],
+              backend,
+            },
+          },
+        }));
+        discovery.clearCache("local-ai");
+        void refreshLocalRuntime();
+        void refreshLocalCapabilities();
+      });
+      bindLocalPathField("ai-provider-local-stable-diffusion-cpp-extra-args", "extraArgs");
+    }
+
+    byId<HTMLButtonElement>(`ai-provider-${domProviderId}-save-secret-btn`).addEventListener("click", () => {
       void saveProviderSecret(providerId);
     });
-    byId<HTMLButtonElement>(`ai-provider-${providerId}-clear-secret-btn`).addEventListener("click", () => {
+    byId<HTMLButtonElement>(`ai-provider-${domProviderId}-clear-secret-btn`).addEventListener("click", () => {
       void clearProviderSecret(providerId);
     });
-    byId<HTMLButtonElement>(`ai-provider-${providerId}-validate-btn`).addEventListener("click", () => {
+    byId<HTMLButtonElement>(`ai-provider-${domProviderId}-validate-btn`).addEventListener("click", () => {
       queueValidation(providerId);
       deps.showToast("Provider validation queued.", "info");
+    });
+  }
+
+  function bindLocalPathField(id: string, key: "executablePath" | "modelPath" | "vaePath" | "textEncoderPath" | "clipLPath" | "t5xxlPath" | "imageEncoderPath" | "imageAdapterPath" | "extraArgs") {
+    byId<HTMLInputElement>(id).addEventListener("change", async (event) => {
+      await updateAiSettings((current) => ({
+        ...current,
+        providers: {
+          ...current.providers,
+          "local-ai": {
+            ...current.providers["local-ai"],
+            [key]: (event.currentTarget as HTMLInputElement).value.trim(),
+          },
+        },
+      }));
+      discovery.clearCache("local-ai");
     });
   }
 
@@ -511,6 +1046,61 @@ export function createAiController(deps: AiControllerDeps): AiController {
         }
       }
     });
+    document.getElementById("ai-local-models-refresh-btn")?.addEventListener("click", () => void refreshLocalModels());
+    document.getElementById("ai-local-runtime-install-btn")?.addEventListener("click", () => void installSelectedLocalRuntime());
+    document.getElementById("ai-local-capability-packs-list")?.addEventListener("click", (event) => {
+      const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-local-capability-install]");
+      if (!button?.dataset.localCapabilityInstall) return;
+      const packId = button.dataset.localCapabilityInstall;
+      const plan = safeCapabilityInstallPlan(packId);
+      const requiresAcceptance = plan.some((pack) => pack.licenses.some((license) => license.requiresAcceptance));
+      const acceptance = Array.from(document.querySelectorAll<HTMLInputElement>("[data-local-capability-license-accepted]"))
+        .find((checkbox) => checkbox.dataset.localCapabilityLicenseAccepted === packId);
+      const licenseAccepted = !!acceptance?.checked;
+      if (requiresAcceptance && !licenseAccepted) {
+        deps.showToast("Accept the required capability pack licenses before installing.", "error");
+        return;
+      }
+      void installLocalCapabilityPack(packId, licenseAccepted);
+    });
+    document.getElementById("ai-local-model-custom-download-btn")?.addEventListener("click", () => {
+      const repo = byId<HTMLInputElement>("ai-local-model-custom-repo").value.trim();
+      const file = byId<HTMLInputElement>("ai-local-model-custom-file").value.trim();
+      const kind = byId<HTMLSelectElement>("ai-local-model-custom-kind").value as LocalImageModelKind;
+      if (!repo || !file) {
+        byId<HTMLElement>("ai-local-model-custom-hint").textContent = "Enter both a Hugging Face repo and file path.";
+        return;
+      }
+      const id = `custom-${kind}-${file.split("/").pop()?.replace(/\.[^.]+$/, "") ?? "model"}`;
+      void startLocalModelDownload({ id, kind, label: `${file} (custom)`, repo, file, approxSizeBytes: null, installed: false, path: null, source: "custom" });
+    });
+    document.getElementById("ai-local-models-list")?.addEventListener("click", (event) => {
+      const button = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-local-model-action]");
+      if (!button) return;
+      const model = localModels.find((candidate) => candidate.id === button.dataset.localModelId);
+      if (!model) return;
+      if (button.dataset.localModelAction === "use") void useLocalModel(model);
+      if (button.dataset.localModelAction === "download") void startLocalModelDownload(model);
+      if (button.dataset.localModelAction === "cancel") void cancelLocalImageModelDownload(model.id);
+    });
+    void listen<LocalImageDownloadProgress>("local-image-model-download-progress", (event) => {
+      const progress = event.payload;
+      localModelDownloadProgress.set(progress.id, progress);
+      renderLocalModelsList();
+      applyIcons();
+    }).catch((error) => deps.log(`Failed to listen for local model downloads: ${toErrorMessage(error)}`, "WARN"));
+    void listen<LocalCapabilityInstallProgress>("local-ai-capability-pack-install-progress", (event) => {
+      localCapabilityInstallProgress.set(event.payload.packId, event.payload);
+      renderLocalCapabilityPacks();
+      applyIcons();
+    }).catch((error) => deps.log(`Failed to listen for local capability installation: ${toErrorMessage(error)}`, "WARN"));
+    if (document.getElementById("ai-local-models-list")) {
+      void refreshLocalModels();
+      void refreshLocalRuntime();
+    }
+    if (document.getElementById("ai-local-capability-packs-list")) {
+      void refreshLocalCapabilities();
+    }
   }
 
   function render() {
@@ -537,6 +1127,74 @@ function titleCaseFamily(value: string): string {
     .split(/[-\s]/g)
     .map((part) => (part ? `${part[0].toUpperCase()}${part.slice(1)}` : part))
     .join(" ");
+}
+
+function localImageModelFamilies(_kind: LocalImageModelKind): AiTaskFamily[] {
+  return ["generation", "inpainting", "enhancement"];
+}
+
+function buildTaskFamilyBadges(families: readonly AiTaskFamily[]): HTMLElement {
+  const badges = document.createElement("div");
+  badges.className = "ai-model-task-badges";
+  badges.setAttribute("aria-label", "Supported task types");
+  for (const family of families) {
+    const badge = document.createElement("span");
+    badge.className = "badge default";
+    badge.textContent = titleCaseFamily(family);
+    badges.appendChild(badge);
+  }
+  return badges;
+}
+
+function buildDownloadProgress(
+  downloaded: number,
+  total: number | null | undefined,
+  label: string,
+  className = "",
+): HTMLElement {
+  const wrapper = document.createElement("div");
+  wrapper.className = `ai-download-progress ${className}`.trim();
+  const percentage = total && total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null;
+  const copy = document.createElement("div");
+  copy.className = "ai-download-progress-copy";
+  copy.textContent = percentage === null
+    ? `${label} · ${formatBytes(downloaded)}`
+    : `${label} · ${percentage}% · ${formatBytes(downloaded)} / ${formatBytes(total)}`;
+  const progress = document.createElement("div");
+  progress.className = `progress-bar${percentage === null ? " indeterminate" : ""}`;
+  progress.setAttribute("role", "progressbar");
+  progress.setAttribute("aria-label", label);
+  if (percentage !== null) {
+    progress.style.setProperty("--progress", `${percentage}%`);
+    progress.setAttribute("aria-valuenow", String(percentage));
+    progress.setAttribute("aria-valuemin", "0");
+    progress.setAttribute("aria-valuemax", "100");
+  }
+  const fill = document.createElement("div");
+  fill.className = "progress-fill";
+  progress.appendChild(fill);
+  wrapper.append(copy, progress);
+  return wrapper;
+}
+
+function providerDomId(providerId: AiProviderId): string {
+  // Keep compatibility with the existing settings markup while the persisted/product id evolves independently.
+  return providerId === "local-ai" ? "local-stable-diffusion-cpp" : providerId;
+}
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "?";
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${Math.round(bytes / 1_000_000)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} B`;
+}
+
+function formatCapabilityDownloadSize(bytes: number): string {
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${(bytes / 1_000).toFixed(1).replace(/\.0$/, "")} KB`;
+  return `${bytes} B`;
 }
 
 function toErrorMessage(error: unknown): string {

@@ -9,10 +9,12 @@ import {
 } from "./contracts";
 import { createOpenAiCompatibleProvider } from "./providers/openAiCompatibleProvider";
 import { createGeminiProvider } from "./providers/geminiProvider";
+import { createLocalAiProvider, type LocalAiInvoke } from "./providers/localStableDiffusionProvider";
 import { createAiProviderRegistry } from "./registry";
 import type { AiProviderDebugInspection } from "./inspection";
 import type { AiTask, AiTaskFamily } from "./types";
-import { AI_PROVIDER_IDS, type AiProviderId, type AiSettings } from "./config";
+import { AI_PROVIDER_IDS, type AiProviderId, type AiProviderPreferences, type AiSettings } from "./config";
+import { getLocalAiCapabilities, type LocalAiCapabilityStatus } from "./localCapabilityPacks";
 
 interface RuntimeFetchResponse {
   ok: boolean;
@@ -81,6 +83,7 @@ export interface AiPlatformRuntimeOptions {
   getSettings: () => AiSettings;
   getProviderSecret: (providerId: AiProviderId) => Promise<string | null>;
   fetch?: RuntimeFetch;
+  localImageInvoke?: LocalAiInvoke;
   log?: AiDebugLogger;
 }
 
@@ -88,7 +91,7 @@ const PROVIDERS: Record<AiProviderId, AiProviderDescriptor> = {
   "openai-compatible": {
     id: "openai-compatible",
     displayName: "OpenAI compatible",
-    supportedFamilies: ["segmentation", "inpainting", "enhancement", "generation", "captioning"],
+    supportedFamilies: ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"],
     requiresSecureKey: true,
   },
   gemini: {
@@ -96,6 +99,12 @@ const PROVIDERS: Record<AiProviderId, AiProviderDescriptor> = {
     displayName: "Google Gemini",
     supportedFamilies: ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"],
     requiresSecureKey: true,
+  },
+  "local-ai": {
+    id: "local-ai",
+    displayName: "Local AI",
+    supportedFamilies: ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"],
+    requiresSecureKey: false,
   },
 };
 
@@ -110,6 +119,9 @@ export function createAiPlatformRuntime(options: AiPlatformRuntimeOptions): AiPl
     async validateProvider(providerId, signal) {
       const settings = options.getSettings();
       const provider = settings.providers[providerId];
+      if (providerId === "local-ai") {
+        return validateLocalAiProvider(provider, options.localImageInvoke);
+      }
       const endpoint = provider.endpoint.trim();
       if (!endpoint) {
         return validationFailure(providerId, "Set an endpoint before testing the provider.");
@@ -160,7 +172,6 @@ export function createAiPlatformRuntime(options: AiPlatformRuntimeOptions): AiPl
       const fallbackProviderIds = route.fallbackProviderIds.filter((providerId) => providerId !== primaryProviderId);
       const allowFallbacks = request.fallbackPolicy !== "forbid";
       const providerOrder = allowFallbacks ? [primaryProviderId, ...fallbackProviderIds] : [primaryProviderId];
-      const preferredModel = request.plannedModel ?? (route.preferredModel.trim() || undefined);
       let lastFailure: AiTaskFailure<typeof request.task> | null = null;
 
       for (const providerId of providerOrder) {
@@ -168,8 +179,11 @@ export function createAiPlatformRuntime(options: AiPlatformRuntimeOptions): AiPl
           break;
         }
         attemptedProviderIds.push(providerId);
+        const preferredModel = providerId === primaryProviderId && request.plannedModel !== undefined
+          ? request.plannedModel
+          : route.preferredModels[providerId]?.trim() || (providerId === route.primaryProviderId ? route.preferredModel.trim() || undefined : undefined);
 
-        const adapter = await resolveProviderAdapter(providerId, settings, options.getProviderSecret, fetchImpl, log);
+        const adapter = await resolveProviderAdapter(providerId, request.task.family, settings, options.getProviderSecret, fetchImpl, options.localImageInvoke, log);
         if (!adapter.ok) {
           log?.(`AI task blocked for ${providerId}: ${adapter.message}`, "WARN");
           lastFailure = createConfigurationFailure(request.task, providerId, adapter.message);
@@ -230,16 +244,142 @@ export function createAiPlatformRuntime(options: AiPlatformRuntimeOptions): AiPl
   };
 }
 
+const LOCAL_VALIDATION_FAMILIES: readonly AiTaskFamily[] = [
+  "generation",
+  "inpainting",
+  "enhancement",
+  "segmentation",
+  "captioning",
+  "text-replacement",
+];
+
+async function validateLocalAiProvider(
+  provider: AiProviderPreferences,
+  invoke?: LocalAiInvoke,
+): Promise<AiValidationResult> {
+  const ready = new Map<AiTaskFamily, string | undefined>();
+  let capabilityStatuses: LocalAiCapabilityStatus[] = [];
+  let capabilityIssue: string | undefined;
+  try {
+    capabilityStatuses = await getLocalAiCapabilities(invoke);
+    for (const status of capabilityStatuses) {
+      if (status.ready) ready.set(status.family, status.model ?? undefined);
+    }
+  } catch (error) {
+    capabilityIssue = toErrorMessage(error);
+  }
+
+  let imageIssue: string | undefined;
+  let imageModelCount = 0;
+  const modelPath = provider.modelPath?.trim();
+  if (modelPath) {
+    if (!invoke) {
+      imageIssue = "Image status command is unavailable.";
+    } else {
+      try {
+        const status = await invoke("local_image_status", {
+          executablePath: provider.executablePath?.trim() || null,
+          backend: provider.backend ?? "auto",
+          modelPath,
+          vaePath: provider.vaePath?.trim() || null,
+          textEncoderPath: provider.textEncoderPath?.trim() || null,
+          clipLPath: provider.clipLPath?.trim() || null,
+          t5xxlPath: provider.t5xxlPath?.trim() || null,
+          imageEncoderPath: provider.imageEncoderPath?.trim() || null,
+          imageAdapterPath: provider.imageAdapterPath?.trim() || null,
+          extraArgs: provider.extraArgs?.trim() || null,
+        }) as { ok: boolean; message: string; modelCount?: number };
+        if (status.ok) {
+          ready.set("generation", undefined);
+          ready.set("inpainting", undefined);
+          ready.set("enhancement", undefined);
+          imageModelCount = status.modelCount ?? 1;
+        } else {
+          imageIssue = status.message;
+        }
+      } catch (error) {
+        imageIssue = toErrorMessage(error);
+      }
+    }
+  }
+
+  const readyLabels = LOCAL_VALIDATION_FAMILIES
+    .filter((family) => ready.has(family))
+    .map((family) => {
+      const model = ready.get(family);
+      return `${localValidationFamilyLabel(family)}${model ? ` (${model})` : ""}`;
+    });
+  const missingLabels = LOCAL_VALIDATION_FAMILIES
+    .filter((family) => !ready.has(family))
+    .map(localValidationFamilyLabel);
+  const details = [
+    imageIssue ? `Image runtime: ${stripTrailingPeriod(imageIssue)}.` : null,
+    capabilityIssue ? `Capability packs: ${stripTrailingPeriod(capabilityIssue)}.` : null,
+  ].filter((detail): detail is string => !!detail);
+  const message = readyLabels.length
+    ? `Ready: ${readyLabels.join(", ")}. Setup required: ${missingLabels.join(", ") || "none"}.${details.length ? ` ${details.join(" ")}` : ""}`
+    : `No local AI families are ready. Install a runtime/model or capability pack. Setup required: ${missingLabels.join(", ")}.${details.length ? ` ${details.join(" ")}` : ""}`;
+  const readyPackModels = new Set(
+    capabilityStatuses
+      .filter((status) => status.ready)
+      .map((status) => status.installedPackId?.trim() || status.model?.trim())
+      .filter((model): model is string => !!model),
+  );
+
+  return {
+    ok: readyLabels.length > 0,
+    providerId: "local-ai",
+    providerName: PROVIDERS["local-ai"].displayName,
+    message,
+    checkedAt: new Date().toISOString(),
+    modelCount: imageModelCount + readyPackModels.size,
+  };
+}
+
+function localValidationFamilyLabel(family: AiTaskFamily): string {
+  return family === "text-replacement"
+    ? "Text replacement"
+    : `${family[0].toUpperCase()}${family.slice(1)}`;
+}
+
+function stripTrailingPeriod(value: string): string {
+  return value.trim().replace(/\.+$/, "");
+}
+
 async function resolveProviderAdapter(
   providerId: AiProviderId,
+  family: AiTaskFamily,
   settings: AiSettings,
   getProviderSecret: (providerId: AiProviderId) => Promise<string | null>,
   fetchImpl: RuntimeFetch,
+  localImageInvoke?: LocalAiInvoke,
   log?: AiDebugLogger,
 ): Promise<{ ok: true; adapter: import("./contracts").AiProviderAdapter } | { ok: false; message: string }> {
   const providerSettings = settings.providers[providerId];
   if (!providerSettings.enabled) {
     return { ok: false, message: `${PROVIDERS[providerId].displayName} is disabled in AI settings.` };
+  }
+
+  if (providerId === "local-ai") {
+    if (["generation", "inpainting", "enhancement"].includes(family) && !providerSettings.modelPath?.trim()) {
+      return { ok: false, message: "Choose a local image model before using local inference." };
+    }
+    return {
+      ok: true,
+      adapter: createLocalAiProvider({
+        executablePath: providerSettings.executablePath,
+        backend: providerSettings.backend,
+        modelPath: providerSettings.modelPath,
+        vaePath: providerSettings.vaePath,
+        textEncoderPath: providerSettings.textEncoderPath,
+        clipLPath: providerSettings.clipLPath,
+        t5xxlPath: providerSettings.t5xxlPath,
+        imageEncoderPath: providerSettings.imageEncoderPath,
+        imageAdapterPath: providerSettings.imageAdapterPath,
+        extraArgs: providerSettings.extraArgs,
+        invoke: localImageInvoke,
+      }),
+    };
   }
 
   const endpoint = providerSettings.endpoint.trim();
@@ -273,6 +413,8 @@ function createProviderAdapter(
   switch (providerId) {
     case "gemini":
       return createGeminiProvider({ endpoint, apiKey, fetch: fetchImpl, log });
+    case "local-ai":
+      return createLocalAiProvider();
     case "openai-compatible":
     default:
       return createOpenAiCompatibleProvider({ endpoint, apiKey, fetch: fetchImpl, log });

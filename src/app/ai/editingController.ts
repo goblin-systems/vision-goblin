@@ -4,8 +4,8 @@ import type { DocumentState, Layer, RasterLayer } from "../../editor/types";
 import { applyStructuredTextReconstruction } from "../../editor/textReconstruction";
 import type { AiController } from "./controller";
 import type { AiProviderId } from "./config";
-import type { AiInputScope, AiMaskAsset, AiTask } from "./types";
-import { aiPromptText, aiPromptTextWithInputScope, aiPromptSelect, aiPromptOutpaintWithInputScope, aiPromptEnhancement, aiPromptRemoveBackgroundWithInputScope, aiPromptThumbnailWithInputScope, aiPromptInputScope, aiPromptReviewText, aiPromptReviewTextPieces } from "./aiPromptModal";
+import type { AiImageAsset, AiInputScope, AiMaskAsset, AiTask, AiTextArtifact } from "./types";
+import { aiPromptText, aiPromptTextWithInputScope, aiPromptSelect, aiPromptOutpaintWithInputScope, aiPromptEnhancement, aiPromptRemoveBackgroundWithInputScope, aiPromptThumbnailWithInputScope, aiPromptInputScope, aiPromptReviewText, aiPromptReviewTextPieces, aiPromptCaptionOptions, aiPromptCaptionResult } from "./aiPromptModal";
 import { DEFAULT_AI_INPUT_SCOPE } from "./inputScope";
 import {
   createGuideMaskUnion,
@@ -18,8 +18,10 @@ import {
   buildDualColorGuideMaskAsset,
   buildMaskAssetFromCanvas,
   buildScopedCompositeImageAsset,
+  buildSelectionMaskAsset,
   buildCutoutCanvas,
   buildEnhancementTask,
+  buildCaptioningTask,
   buildGenerationTask,
   buildInpaintingTask,
   buildLayerImageAsset,
@@ -95,6 +97,7 @@ export interface AiEditingController {
   openRestoreModal(): void;
   generateThumbnail(): Promise<void>;
   freeformAi(): Promise<void>;
+  describeImage(): Promise<void>;
   addShadow(): Promise<void>;
   removeShadow(): Promise<void>;
   addReflection(): Promise<void>;
@@ -112,6 +115,7 @@ interface AiTaskLogSummary {
 }
 
 const CLONE_OBJECT_MIN_DESTINATION_PIXELS = 24;
+const AI_FREEFORM_SELECTION_MASK_GUIDANCE = "Use the final reference image as a black-and-white selection mask: black marks the selected area to edit, white marks the area to preserve.";
 
 export function createAiEditingController(deps: AiEditingControllerDeps): AiEditingController {
   function summarizeTaskForLogging(task: AiTask): AiTaskLogSummary {
@@ -281,6 +285,36 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
 
   function buildScopedInputAsset(doc: DocumentState, inputScope: AiInputScope) {
     return buildScopedCompositeImageAsset(doc, inputScope);
+  }
+
+  async function describeImage(): Promise<void> {
+    const doc = deps.getActiveDocument();
+    if (!doc) {
+      deps.showToast("Open a document first.", "error");
+      return;
+    }
+    const options = await aiPromptCaptionOptions();
+    if (!options) return;
+
+    const scopedAsset = buildScopedCompositeImageAsset(doc, options.inputScope);
+    deps.saveDebugImage(scopedAsset.asset.data, "AI image captioning", "input", scopedAsset.debugLabel);
+    const response = await runTask("AI image captioning", {
+      task: buildCaptioningTask(
+        scopedAsset.asset,
+        options.detail,
+        "Write an accurate, accessible image caption. Return only the caption.",
+      ),
+    });
+    if (!response) return;
+
+    const artifact = response.artifacts.find(
+      (candidate): candidate is AiTextArtifact => candidate.kind === "text" && candidate.role === "caption",
+    );
+    if (!artifact?.text.trim()) {
+      deps.showToast("AI captioning returned no caption.", "error");
+      return;
+    }
+    await aiPromptCaptionResult(artifact.text.trim());
   }
 
   async function selectSubject() {
@@ -1092,21 +1126,40 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
   }
 
   async function freeformAi() {
-    const result = await aiPromptTextWithInputScope("AI: Freeform", "Describe what you want the AI to do with this image", "make it look vintage");
-    if (!result) {
-      return;
-    }
     const doc = deps.getActiveDocument();
     if (!doc) {
       deps.showToast("Open a document first.", "error");
       return;
     }
+    const selectionMaskAsset = buildSelectionMaskAsset(doc);
+    const result = await aiPromptTextWithInputScope(
+      "AI: Freeform",
+      "Describe what you want the AI to do with this image",
+      "make it look vintage",
+      { selectionMaskOption: { visible: selectionMaskAsset !== null, defaultChecked: true } },
+    );
+    if (!result) {
+      return;
+    }
     const { prompt, inputScope } = result;
-    deps.log(`AI freeform: prompt="${prompt}", inputScope=${inputScope}, doc=${doc.width}×${doc.height}`);
+    const sendSelectionMask = result.sendSelectionMask === true && selectionMaskAsset !== null;
+    deps.log(`AI freeform: prompt="${prompt}", inputScope=${inputScope}, selectionMask=${sendSelectionMask ? "sent" : "not-sent"}, doc=${doc.width}×${doc.height}`);
     const scopedAsset = buildScopedInputAsset(doc, inputScope);
     deps.saveDebugImage(scopedAsset.asset.data, "AI freeform", "input", scopedAsset.debugLabel);
+    const referenceImages: AiImageAsset[] = [scopedAsset.asset];
+    if (sendSelectionMask) {
+      deps.saveDebugImage(selectionMaskAsset.data, "AI freeform", "input", "selection-mask");
+      referenceImages.push({
+        kind: "image",
+        mimeType: selectionMaskAsset.mimeType,
+        data: selectionMaskAsset.data,
+        width: selectionMaskAsset.width,
+        height: selectionMaskAsset.height,
+      });
+    }
+    const taskPrompt = sendSelectionMask ? `${prompt}\n\n${AI_FREEFORM_SELECTION_MASK_GUIDANCE}` : prompt;
     const response = await runTask("AI freeform", {
-      task: buildGenerationTask(prompt, doc.width, doc.height, [scopedAsset.asset]),
+      task: buildGenerationTask(taskPrompt, doc.width, doc.height, referenceImages),
     });
     if (!response) {
       return;
@@ -1137,7 +1190,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
       title: "AI shadow generation",
       debugJobName: "AI shadow",
       providerRequirementLabel: "AI Add Shadow",
-      blockedProviderMessage: "AI Add Shadow currently requires Google Gemini as the primary inpainting provider.",
       successMessage: "Shadow applied.",
       historyLabel: "AI Add Shadow",
       provenanceOperation: "add-shadow",
@@ -1151,7 +1203,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
       title: "AI shadow removal",
       debugJobName: "AI shadow removal",
       providerRequirementLabel: "AI Remove Shadow",
-      blockedProviderMessage: "AI Remove Shadow currently requires Google Gemini as the primary inpainting provider.",
       successMessage: "Shadow removal applied.",
       historyLabel: "AI Remove Shadow",
       provenanceOperation: "remove-shadow",
@@ -1165,7 +1216,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
       title: "AI reflection generation",
       debugJobName: "AI reflection",
       providerRequirementLabel: "AI Add Reflection",
-      blockedProviderMessage: "AI Add Reflection currently requires Google Gemini as the primary inpainting provider.",
       successMessage: "Reflection applied.",
       historyLabel: "AI Add Reflection",
       provenanceOperation: "add-reflection",
@@ -1179,7 +1229,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
       title: "AI reflection removal",
       debugJobName: "AI reflection removal",
       providerRequirementLabel: "AI Remove Reflection",
-      blockedProviderMessage: "AI Remove Reflection currently requires Google Gemini as the primary inpainting provider.",
       successMessage: "Reflection removal applied.",
       historyLabel: "AI Remove Reflection",
       provenanceOperation: "remove-reflection",
@@ -1192,13 +1241,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     if (!editable) {
       return;
     }
-    const primaryInpaintingProvider = deps.getPrimaryProviderIdForFamily?.("inpainting");
-    if (primaryInpaintingProvider && primaryInpaintingProvider !== "gemini") {
-      deps.log(`ai clone object blocked: primary inpainting provider is ${primaryInpaintingProvider}, but guided object cloning requires Gemini.`, "WARN");
-      deps.showToast("AI Clone Object currently requires Google Gemini as the primary inpainting provider.", "error");
-      return;
-    }
-
     const guideState = deps.startAiMaskSession
       ? await deps.startAiMaskSession(editable.doc, DEFAULT_CLONE_OBJECT_SESSION_CONFIG)
       : {
@@ -1297,7 +1339,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
       title: "AI move object",
       debugJobName: "AI move object",
       providerRequirementLabel: "AI Move Object",
-      blockedProviderMessage: "AI Move Object currently requires Google Gemini as the primary inpainting provider.",
       successMessage: "Object moved.",
       historyLabel: "AI Move Object",
       provenanceOperation: "move-object",
@@ -1333,7 +1374,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     title: string;
     debugJobName: string;
     providerRequirementLabel: string;
-    blockedProviderMessage: string;
     successMessage: string;
     historyLabel: string;
     provenanceOperation: string;
@@ -1345,12 +1385,6 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
   }) {
     const editable = getEditableLayer();
     if (!editable) {
-      return;
-    }
-    const primaryInpaintingProvider = deps.getPrimaryProviderIdForFamily?.("inpainting");
-    if (primaryInpaintingProvider && primaryInpaintingProvider !== "gemini") {
-      deps.log(`${options.actionLabel.toLowerCase()} blocked: primary inpainting provider is ${primaryInpaintingProvider}, but dual-guide shadow generation requires Gemini.`, "WARN");
-      deps.showToast(options.blockedProviderMessage, "error");
       return;
     }
     const guideState = deps.startAiMaskSession
@@ -1462,6 +1496,7 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     bindButton("ai-restore-btn", openRestoreModal);
     bindButton("ai-thumbnail-btn", generateThumbnail);
     bindButton("ai-freeform-btn", freeformAi);
+    bindButton("ai-describe-image-btn", describeImage);
     bindButton("ai-add-shadow-btn", addShadow);
     bindButton("ai-remove-shadow-btn", removeShadow);
     bindButton("ai-add-reflection-btn", addReflection);
@@ -1488,6 +1523,7 @@ export function createAiEditingController(deps: AiEditingControllerDeps): AiEdit
     openRestoreModal,
     generateThumbnail,
     freeformAi,
+    describeImage,
     addShadow,
     removeShadow,
     addReflection,

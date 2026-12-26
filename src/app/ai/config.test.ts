@@ -197,6 +197,11 @@ describe("isAiProviderId", () => {
     expect(isAiProviderId("gemini")).toBe(true);
   });
 
+  it("returns true only for the product-level local provider id", () => {
+    expect(isAiProviderId("local-ai")).toBe(true);
+    expect(isAiProviderId("local-stable-diffusion-cpp")).toBe(false);
+  });
+
   it("returns false for unknown provider ids", () => {
     expect(isAiProviderId("stub-local")).toBe(false);
     expect(isAiProviderId("")).toBe(false);
@@ -259,5 +264,76 @@ describe("normalizeAiSettings — gemini provider", () => {
       enabled: false,
       endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
     });
+  });
+
+  it("includes local AI companion model settings", () => {
+    expect(DEFAULT_AI_SETTINGS.providers["local-ai"]).toMatchObject({
+      enabled: false,
+      endpoint: "",
+      executablePath: "",
+      backend: "auto",
+      modelPath: "",
+      vaePath: "",
+      textEncoderPath: "",
+      imageEncoderPath: "",
+      imageAdapterPath: "",
+      extraArgs: "",
+    });
+  });
+
+  it("migrates the legacy local provider, routes, fallbacks, and provider-scoped models", () => {
+    const result = normalizeAiSettings({
+      providers: {
+        "local-stable-diffusion-cpp": {
+          enabled: true,
+          endpoint: " local-endpoint ",
+          executablePath: " C:/sd.exe ",
+          backend: "vulkan",
+          modelPath: " C:/models/image.gguf ",
+          vaePath: " C:/models/vae.gguf ",
+          textEncoderPath: " C:/models/text.gguf ",
+          clipLPath: " C:/models/clip.gguf ",
+          t5xxlPath: " C:/models/t5.gguf ",
+          imageEncoderPath: " C:/models/vision.gguf ",
+          imageAdapterPath: " C:/models/adapter.gguf ",
+          extraArgs: " --threads 8 ",
+        },
+      },
+      routing: {
+        generation: {
+          primaryProviderId: "local-stable-diffusion-cpp",
+          fallbackProviderIds: ["gemini", "local-stable-diffusion-cpp"],
+          preferredModel: "legacy-active-model",
+          preferredModels: {
+            "openai-compatible": "gpt-image-1",
+            gemini: "gemini-image",
+            "local-stable-diffusion-cpp": "legacy-local-model",
+          },
+        },
+      },
+    });
+
+    expect(result.providers["local-ai"]).toEqual({
+      enabled: true,
+      endpoint: "local-endpoint",
+      executablePath: "C:/sd.exe",
+      backend: "vulkan",
+      modelPath: "C:/models/image.gguf",
+      vaePath: "C:/models/vae.gguf",
+      textEncoderPath: "C:/models/text.gguf",
+      clipLPath: "C:/models/clip.gguf",
+      t5xxlPath: "C:/models/t5.gguf",
+      imageEncoderPath: "C:/models/vision.gguf",
+      imageAdapterPath: "C:/models/adapter.gguf",
+      extraArgs: "--threads 8",
+    });
+    expect(result.routing.generation).toMatchObject({
+      primaryProviderId: "local-ai",
+      fallbackProviderIds: ["gemini"],
+      preferredModel: "legacy-local-model",
+    });
+    expect(result.routing.generation.preferredModels["local-ai"]).toBe("legacy-local-model");
+    expect(result.routing.generation.preferredModels["openai-compatible"]).toBe("gpt-image-1");
+    expect(result.routing.generation.preferredModels.gemini).toBe("gemini-image");
   });
 });

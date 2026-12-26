@@ -122,6 +122,7 @@ const EMPTY_DOC_DISABLED_NAV_IDS = [
   "ai-healing-nav",
   "ai-relight-nav",
   "ai-replace-raster-text-nav",
+  "ai-describe-image-nav",
 ] as const;
 
 interface WorkspaceShellState {
@@ -309,6 +310,7 @@ export function buildWorkspaceShellState(params: BuildWorkspaceShellStateParams)
     "ai-healing-nav": false,
     "ai-relight-nav": false,
     "ai-replace-raster-text-nav": false,
+    "ai-describe-image-nav": false,
   };
   return {
     hasDocument: true,

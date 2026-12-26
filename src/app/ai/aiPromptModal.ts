@@ -31,6 +31,14 @@ export interface ScopedOutpaintResult extends OutpaintResult {
 export interface TextPromptWithInputScopeResult {
   prompt: string;
   inputScope: AiInputScope;
+  sendSelectionMask?: boolean;
+}
+
+export interface TextPromptWithInputScopeOptions {
+  selectionMaskOption?: {
+    visible: boolean;
+    defaultChecked?: boolean;
+  };
 }
 
 export interface RemoveBackgroundResult {
@@ -84,6 +92,11 @@ function createInputScopeField(id: string, defaultValue: AiInputScope = DEFAULT_
     <span>Input scope</span>
     <select id="${id}" class="input">${renderAiInputScopeOptions(defaultValue)}</select>
   </label>`;
+}
+
+export interface CaptionOptionsResult {
+  inputScope: AiInputScope;
+  detail: "brief" | "detailed";
 }
 
 function readInputScope(backdrop: HTMLElement, inputScopeId: string): AiInputScope {
@@ -144,10 +157,13 @@ export function aiPromptTextWithInputScope(
   title: string,
   message: string,
   defaultValue?: string,
+  options: TextPromptWithInputScopeOptions = {},
 ): Promise<TextPromptWithInputScopeResult | null> {
   const id = `ai-prompt-text-scope-${++modalCounter}`;
   const inputId = `${id}-input`;
   const inputScopeId = `${id}-scope`;
+  const selectionMaskId = `${id}-selection-mask`;
+  const showSelectionMaskOption = options.selectionMaskOption?.visible ?? false;
 
   const backdrop = createBackdrop(
     id,
@@ -162,6 +178,10 @@ export function aiPromptTextWithInputScope(
       <div class="modal-body">
         <input id="${inputId}" type="text" class="input" value="${escapeAttr(defaultValue ?? "")}" />
         ${createInputScopeField(inputScopeId)}
+        ${showSelectionMaskOption ? `<div class="field-block">
+          <span>Selection mask</span>
+          <label><input id="${selectionMaskId}" type="checkbox" ${options.selectionMaskOption?.defaultChecked ?? true ? "checked" : ""} /> Send current selection mask</label>
+        </div>` : ""}
       </div>
       <div class="modal-footer">
         <button class="secondary-btn modal-btn-reject">Cancel</button>
@@ -185,6 +205,9 @@ export function aiPromptTextWithInputScope(
           ? {
               prompt,
               inputScope: readInputScope(backdrop, inputScopeId),
+              ...(showSelectionMaskOption
+                ? { sendSelectionMask: backdrop.querySelector<HTMLInputElement>(`#${selectionMaskId}`)?.checked ?? false }
+                : {}),
             }
           : null);
       },
@@ -285,6 +308,103 @@ export function aiPromptReviewText(
       backdrop,
       onAccept: () => {
         const input = backdrop.querySelector<HTMLTextAreaElement>(`#${inputId}`);
+        const text = input?.value.trim() ?? "";
+        settle(text ? { text } : null);
+      },
+      onReject: () => settle(null),
+    });
+  });
+}
+
+export function aiPromptCaptionOptions(): Promise<CaptionOptionsResult | null> {
+  const id = `ai-prompt-caption-options-${++modalCounter}`;
+  const inputScopeId = `${id}-scope`;
+  const detailId = `${id}-detail`;
+  const backdrop = createBackdrop(
+    id,
+    `<div class="modal-card">
+      <div class="modal-header">
+        <h3>AI: Describe Image</h3>
+        <button class="icon-btn modal-close-btn modal-btn-reject" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <p class="modal-body-text">Choose what the AI should describe and how much detail to include.</p>
+      <div class="modal-body">
+        ${createInputScopeField(inputScopeId)}
+        <label class="field-block" for="${detailId}">
+          <span>Caption detail</span>
+          <select id="${detailId}" class="input">
+            <option value="detailed">Detailed</option>
+            <option value="brief">Brief</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="secondary-btn modal-btn-reject">Cancel</button>
+        <button class="modal-btn-accept">Describe</button>
+      </div>
+    </div>`,
+  );
+
+  return new Promise<CaptionOptionsResult | null>((resolve) => {
+    const settle = (value: CaptionOptionsResult | null) => {
+      removeBackdrop(backdrop);
+      resolve(value);
+    };
+    openModal({
+      backdrop,
+      onAccept: () => settle({
+        inputScope: readInputScope(backdrop, inputScopeId),
+        detail: backdrop.querySelector<HTMLSelectElement>(`#${detailId}`)?.value === "brief" ? "brief" : "detailed",
+      }),
+      onReject: () => settle(null),
+    });
+  });
+}
+
+export function aiPromptCaptionResult(defaultValue: string): Promise<ReviewTextResult | null> {
+  const id = `ai-prompt-caption-result-${++modalCounter}`;
+  const inputId = `${id}-input`;
+  const backdrop = createBackdrop(
+    id,
+    `<div class="modal-card">
+      <div class="modal-header">
+        <h3>AI: Image Caption</h3>
+        <button class="icon-btn modal-close-btn modal-btn-reject" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <p class="modal-body-text">Review or edit the generated caption.</p>
+      <div class="modal-body">
+        <label class="field-block" for="${inputId}">
+          <span>Caption</span>
+          <textarea id="${inputId}" class="input" rows="8">${escapeHtml(defaultValue)}</textarea>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="secondary-btn" type="button" data-caption-copy>Copy</button>
+        <button class="modal-btn-accept">Done</button>
+      </div>
+    </div>`,
+  );
+  const input = backdrop.querySelector<HTMLTextAreaElement>(`#${inputId}`);
+  const copyButton = backdrop.querySelector<HTMLButtonElement>("[data-caption-copy]");
+  copyButton?.addEventListener("click", async () => {
+    const text = input?.value.trim() ?? "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      copyButton.textContent = "Copied";
+    } catch {
+      copyButton.textContent = "Copy failed";
+    }
+  });
+
+  return new Promise<ReviewTextResult | null>((resolve) => {
+    const settle = (value: ReviewTextResult | null) => {
+      removeBackdrop(backdrop);
+      resolve(value);
+    };
+    openModal({
+      backdrop,
+      onAccept: () => {
         const text = input?.value.trim() ?? "";
         settle(text ? { text } : null);
       },

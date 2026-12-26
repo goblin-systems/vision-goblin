@@ -1,7 +1,5 @@
 import type { DocumentState, RasterLayer } from "../../../editor/types";
 import type { AiController } from "../controller";
-import type { AiProviderId } from "../config";
-import type { AiTask } from "../types";
 import { artifactToCanvas, buildAiProvenance, buildInpaintingTask, getImageArtifact, replaceLayerWithCanvas, waitForJob } from "../editingSupport";
 import { prepareMaskedRasterTarget } from "../maskedRasterTarget";
 import { buildRelightPrompt, buildRelightRequestContext, serializeRelightRequestContext } from "./request";
@@ -13,8 +11,6 @@ export interface RelightWorkflowControllerDeps {
   showToast: (message: string, variant?: "success" | "error" | "info") => void;
   log: (message: string, level?: "INFO" | "WARN" | "ERROR") => void;
   saveDebugImage: (dataUrl: string, jobName: string, direction: "input" | "output", label: string) => void;
-  getPrimaryProviderIdForFamily?: (family: AiTask["family"]) => AiProviderId;
-  getPreferredModelForFamily?: (family: AiTask["family"]) => string | undefined;
 }
 
 export interface RelightWorkflowController {
@@ -43,13 +39,6 @@ export function createRelightWorkflowController(
   }
 
   async function apply(params: { doc: DocumentState; layer: RasterLayer; session: RelightSessionResult }): Promise<void> {
-    const primaryProviderId = deps.getPrimaryProviderIdForFamily?.("inpainting");
-    if (primaryProviderId && primaryProviderId !== "gemini") {
-      deps.log(`ai relight blocked: primary inpainting provider is ${primaryProviderId}, but relight requires Gemini.`, "WARN");
-      deps.showToast("AI Relight currently requires Google Gemini as the primary inpainting provider.", "error");
-      return;
-    }
-
     const preparedTarget = prepareMaskedRasterTarget({
       doc: params.doc,
       layer: params.layer,
@@ -96,8 +85,6 @@ export function createRelightWorkflowController(
         relightContext: serializedContext,
       },
       fallbackPolicy: "forbid",
-      plannedProviderId: primaryProviderId,
-      plannedModel: deps.getPreferredModelForFamily?.("inpainting"),
     });
     if (!response) {
       return;

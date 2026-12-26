@@ -16,6 +16,7 @@
 - Allows blank-mask full-target fallback when the user wants to relight the whole target instead of a painted subset.
 - Applies relight directly after the guided session and commits through the normal undo and provenance model.
 - Commits any active transform draft before relight starts so stale transform previews cannot hide the newly applied relight result on canvas.
+- Follow-up provider routing polish shipped: relight now uses the configured inpainting provider instead of requiring Gemini-specific routing.
 - Keeps the shipped scope focused on portrait, product, and simple-scene relighting rather than full 3D lighting simulation, scene reconstruction, or broader scene replacement.
 - Manager review confirmed command wiring, relight session behavior, visible mask overlays, on-canvas controls, structured request context, direct-apply flow, transform-preview safety, targeted regression coverage, and passing production build.
 

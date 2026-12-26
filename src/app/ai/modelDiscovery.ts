@@ -1,6 +1,11 @@
 import type { AiProviderId, AiSettings } from "./config";
 import type { AiTaskFamily } from "./types";
 import { classifyOpenAiModel, getOpenAiModelDisplayName } from "./modelHints";
+import { listLocalImageModels, type LocalImageModelsInvoke } from "./localImageModels";
+import { getLocalAiCapabilities, type LocalAiCapabilityStatus } from "./localCapabilityPacks";
+
+const GEMINI_IMAGE_MODEL_CAPABILITIES = ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"] as const;
+const LOCAL_DIFFUSION_MODEL_CAPABILITIES = ["inpainting", "enhancement", "generation"] as const;
 
 // ─── Public types ──────────────────────────────────────────────────────
 
@@ -46,6 +51,7 @@ export interface ModelDiscoveryOptions {
   getSettings: () => AiSettings;
   getProviderSecret: (providerId: AiProviderId) => Promise<string | null>;
   fetch?: RuntimeFetch;
+  localModelsInvoke?: LocalImageModelsInvoke;
   log?: (message: string, level?: LogLevel) => void;
 }
 
@@ -69,6 +75,13 @@ export function createModelDiscoveryService(options: ModelDiscoveryOptions): Mod
       if (!providerSettings.enabled) {
         const result = failureResult(providerId, `Provider "${providerId}" is not enabled.`);
         log?.(`Model discovery skipped for ${providerId}: provider not enabled.`, "WARN");
+        return result;
+      }
+
+      if (providerId === "local-ai") {
+        const result = await discoverLocalImageModels(providerId, options.localModelsInvoke);
+        cache.set(providerId, result);
+        log?.(`Local image model discovery: found ${result.models.length} models.`, "INFO");
         return result;
       }
 
@@ -173,12 +186,12 @@ async function fetchOpenAiModels(
   const payload = (await response.json()) as OpenAiModelsResponse;
   const entries = Array.isArray(payload.data) ? payload.data : [];
 
-  const models: DiscoveredModel[] = entries.map((entry) => ({
+  const models: DiscoveredModel[] = normalizeDiscoveredModels(entries.map((entry) => ({
     id: entry.id,
     displayName: getOpenAiModelDisplayName(entry.id),
     providerId,
     capabilities: classifyOpenAiModel(entry.id),
-  }));
+  })));
 
   return {
     ok: true,
@@ -208,10 +221,13 @@ async function fetchGeminiModels(
   signal?: AbortSignal,
 ): Promise<ModelDiscoveryResult> {
   const baseUrl = stripGeminiOpenAiSuffix(endpoint);
-  const url = `${baseUrl}/models?key=${apiKey}`;
+  const url = `${baseUrl}/models`;
   const response = await fetchImpl(url, {
     method: "GET",
     signal,
+    headers: {
+      "x-goog-api-key": apiKey,
+    },
   });
 
   if (!response.ok) {
@@ -223,11 +239,14 @@ async function fetchGeminiModels(
   const payload = (await response.json()) as GeminiModelsResponse;
   const entries = Array.isArray(payload.models) ? payload.models : [];
 
-  const models: DiscoveredModel[] = entries.map((entry) => ({
-    id: stripGeminiModelPrefix(entry.name),
-    displayName: entry.displayName ?? stripGeminiModelPrefix(entry.name),
-    providerId,
-    capabilities: classifyGeminiModel(entry.supportedGenerationMethods ?? []),
+  const models: DiscoveredModel[] = normalizeDiscoveredModels(entries.map((entry) => {
+    const id = stripGeminiModelPrefix(entry.name);
+    return {
+      id,
+      displayName: entry.displayName ?? id,
+      providerId,
+      capabilities: classifyGeminiModel(id, entry.displayName, entry.supportedGenerationMethods ?? []),
+    };
   }));
 
   return {
@@ -238,19 +257,70 @@ async function fetchGeminiModels(
   };
 }
 
-function classifyGeminiModel(methods: string[]): readonly AiTaskFamily[] {
-  const families: AiTaskFamily[] = [];
-
+function classifyGeminiModel(id: string, displayName: string | undefined, methods: string[]): readonly AiTaskFamily[] {
   const hasGenerateContent = methods.includes("generateContent");
   const hasGenerateImages = methods.includes("generateImages");
+  const hasPredict = methods.includes("predict");
+  const hasImageOutput = isGeminiImageOutputModel(id, displayName);
+  const isImageModel = hasGenerateImages || (hasImageOutput && (hasGenerateContent || hasPredict));
 
-  if (hasGenerateContent) {
-    families.push("captioning", "segmentation", "generation", "inpainting", "enhancement", "text-replacement");
-  } else if (hasGenerateImages) {
-    families.push("generation", "inpainting", "enhancement");
+  if (!isImageModel) {
+    return [];
   }
 
-  return families;
+  return GEMINI_IMAGE_MODEL_CAPABILITIES;
+}
+
+async function discoverLocalImageModels(providerId: AiProviderId, invoke?: LocalImageModelsInvoke): Promise<ModelDiscoveryResult> {
+  const [imageModels, capabilities] = await Promise.all([
+    listLocalImageModels(invoke).catch(() => []),
+    getLocalAiCapabilities(invoke).catch(() => []),
+  ]);
+  const diffusionModels: DiscoveredModel[] = imageModels
+    .filter((model) => model.kind === "diffusion-model" && model.installed && !!model.path)
+    .map((model) => ({
+      id: model.path ?? model.id,
+      displayName: `${model.label} (local)`,
+      providerId,
+      capabilities: LOCAL_DIFFUSION_MODEL_CAPABILITIES,
+    }));
+
+  return {
+    ok: true,
+    providerId,
+    models: normalizeDiscoveredModels([...diffusionModels, ...capabilityModels(capabilities, providerId)]),
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+function capabilityModels(statuses: LocalAiCapabilityStatus[], providerId: AiProviderId): DiscoveredModel[] {
+  const byPreferenceId = new Map<string, Omit<DiscoveredModel, "capabilities"> & { capabilities: AiTaskFamily[] }>();
+  for (const status of statuses) {
+    if (!status.ready || !status.model) continue;
+    const preferenceId = status.installedPackId?.trim() || status.model.trim();
+    if (!preferenceId) continue;
+    const existing = byPreferenceId.get(preferenceId);
+    if (existing) {
+      if (!existing.capabilities.includes(status.family)) {
+        existing.capabilities = [...existing.capabilities, status.family];
+      }
+      continue;
+    }
+    byPreferenceId.set(preferenceId, {
+      id: preferenceId,
+      displayName: `${status.model} (local)`,
+      providerId,
+      capabilities: [status.family],
+    });
+  }
+  return [...byPreferenceId.values()];
+}
+
+function isGeminiImageOutputModel(id: string, displayName: string | undefined): boolean {
+  const haystack = `${id} ${displayName ?? ""}`.toLowerCase();
+  return /(?:^|[-\s])image(?:$|[-\s])/.test(haystack)
+    || haystack.includes("imagen")
+    || haystack.includes("banana");
 }
 
 /**
@@ -270,6 +340,32 @@ function stripGeminiModelPrefix(name: string): string {
 }
 
 // ─── Shared helpers ────────────────────────────────────────────────────
+
+function normalizeDiscoveredModels(models: DiscoveredModel[]): DiscoveredModel[] {
+  const byId = new Map<string, DiscoveredModel>();
+  for (const model of models) {
+    if (!model.id || model.capabilities.length === 0 || byId.has(model.id)) {
+      continue;
+    }
+    byId.set(model.id, model);
+  }
+
+  const uniqueModels = Array.from(byId.values());
+  const displayNameCounts = new Map<string, number>();
+  for (const model of uniqueModels) {
+    displayNameCounts.set(model.displayName, (displayNameCounts.get(model.displayName) ?? 0) + 1);
+  }
+
+  return uniqueModels.map((model) => {
+    if ((displayNameCounts.get(model.displayName) ?? 0) <= 1 || model.displayName.includes(model.id)) {
+      return model;
+    }
+    return {
+      ...model,
+      displayName: `${model.displayName} (${model.id})`,
+    };
+  });
+}
 
 function failureResult(providerId: AiProviderId, error: string): ModelDiscoveryResult {
   return {

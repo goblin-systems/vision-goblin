@@ -1,7 +1,7 @@
 import type { AiTaskSuccess } from "./contracts";
 import type { AiController } from "./controller";
 import type { AiJobRecord } from "./jobQueue";
-import type { AiArtifact, AiEnhancementTask, AiGenerationTask, AiGuideMode, AiImageArtifact, AiImageAsset, AiInpaintingTask, AiInputScope, AiJsonArtifact, AiMaskArtifact, AiMaskAsset, AiSegmentationTask, AiTextReplacementTask } from "./types";
+import type { AiArtifact, AiCaptioningTask, AiEnhancementTask, AiGenerationTask, AiGuideMode, AiImageArtifact, AiImageAsset, AiInpaintingTask, AiInputScope, AiJsonArtifact, AiMaskArtifact, AiMaskAsset, AiSegmentationTask, AiTextReplacementTask } from "./types";
 import {
   blobToImage,
   cloneCanvas,
@@ -657,6 +657,20 @@ export function buildAiProvenance(
     metadata,
     warnings: [...result.warnings],
     createdAt: new Date().toISOString(),
+  };
+}
+
+export function buildCaptioningTask(
+  image: AiImageAsset,
+  detail: NonNullable<AiCaptioningTask["options"]>["detail"],
+  prompt?: string,
+): AiCaptioningTask {
+  return {
+    id: `ai-caption-${crypto.randomUUID()}`,
+    family: "captioning",
+    prompt,
+    input: { image },
+    options: { detail },
   };
 }
 

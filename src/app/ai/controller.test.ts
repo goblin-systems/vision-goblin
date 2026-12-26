@@ -46,13 +46,37 @@ const inspectionModalMocks = vi.hoisted(() => ({
   openAiJobInspectionModal: vi.fn(),
 }));
 
+const eventMocks = vi.hoisted(() => {
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  return {
+    listeners,
+    listen: vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
+      listeners.set(event, handler);
+      return () => listeners.delete(event);
+    }),
+  };
+});
+
+const capabilityPackMocks = vi.hoisted(() => ({
+  listLocalCapabilityPackCatalog: vi.fn<() => Promise<unknown[]>>(async () => []),
+  getLocalAiCapabilities: vi.fn<() => Promise<unknown[]>>(async () => []),
+  installLocalCapabilityPackWithDependencies: vi.fn<() => Promise<unknown[]>>(async () => []),
+}));
+
 vi.mock("./inspectionModal", () => inspectionModalMocks);
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: eventMocks.listen }));
 
 vi.mock("./secureStore", () => secureStoreMocks);
 
 vi.mock("./modelDiscovery", () => ({
   createModelDiscoveryService: modelDiscoveryMocks.createModelDiscoveryService,
 }));
+
+vi.mock("./localCapabilityPacks", async () => {
+  const actual = await vi.importActual<typeof import("./localCapabilityPacks")>("./localCapabilityPacks");
+  return { ...actual, ...capabilityPackMocks };
+});
 
 describe("AI controller", () => {
   beforeEach(() => {
@@ -86,6 +110,7 @@ describe("AI controller", () => {
     vi.clearAllMocks();
     modelDiscoveryMocks.modelsForFamily.clear();
     modelDiscoveryMocks.cachedResults.clear();
+    eventMocks.listeners.clear();
   });
 
   it("renders exactly 'AI idle' without helper text when no jobs need attention", async () => {
@@ -140,6 +165,132 @@ describe("AI controller", () => {
     expect(spinner).not.toBeNull();
     expect(spinner?.hidden).toBe(false);
     expect(label?.nextElementSibling).toBe(spinner);
+  });
+
+  it("opens provider configuration and task routing as separate settings destinations", async () => {
+    document.getElementById("ai-settings-modal")!.innerHTML = `
+      <h3 id="ai-settings-title"></h3>
+      <p id="ai-settings-description"></p>
+      <section data-ai-settings-section="openai"></section>
+      <section data-ai-settings-section="gemini"></section>
+      <section data-ai-settings-section="local-ai"></section>
+      <section data-ai-settings-section="routing"></section>
+    `;
+    const { createAiController } = await import("./controller");
+    const settings = getDefaultSettings();
+    const controller = createAiController({
+      getSettings: () => settings,
+      persistSettings: async () => {},
+      showToast: vi.fn(),
+      log: vi.fn(),
+    });
+
+    await controller.focusSettings("gemini");
+    expect(document.getElementById("ai-settings-title")?.textContent).toBe("AI Provider: Google Gemini");
+    expect(document.querySelector<HTMLElement>('[data-ai-settings-section="gemini"]')?.hidden).toBe(false);
+    expect(document.querySelector<HTMLElement>('[data-ai-settings-section="openai"]')?.hidden).toBe(true);
+
+    await controller.focusSettings("routing");
+    expect(document.getElementById("ai-settings-title")?.textContent).toBe("AI Task Routing");
+    expect(document.querySelector<HTMLElement>('[data-ai-settings-section="routing"]')?.hidden).toBe(false);
+    expect(document.querySelector<HTMLElement>('[data-ai-settings-section="gemini"]')?.hidden).toBe(true);
+  });
+
+  it("renders local capability packs and installs SAM with its dependency plan", async () => {
+    const qwen = {
+      schemaVersion: 2,
+      id: "qwen-pack",
+      version: "qwen-v1",
+      families: ["captioning", "text-replacement"] as const,
+      model: "Qwen3-VL",
+      dependencies: [],
+      provenance: "Official Qwen model with pinned llama.cpp runtime.",
+      artifacts: [{ kind: "model" as const, installMethod: "raw" as const, fileName: "qwen.gguf", url: "https://example.test/qwen", sha256: "a".repeat(64), sizeBytes: 1_000, licenseId: "qwen" }],
+      licenses: [{ id: "qwen", name: "Qwen Apache License", spdxId: "Apache-2.0", url: "https://example.test/qwen-license", requiresAcceptance: false }],
+    };
+    const sam = {
+      schemaVersion: 2,
+      id: "sam-pack",
+      version: "sam-v1",
+      families: ["segmentation"] as const,
+      model: "SAM 2.1",
+      dependencies: ["qwen-pack"],
+      provenance: "Pinned SAM ONNX conversion.",
+      artifacts: [{ kind: "model" as const, installMethod: "raw" as const, fileName: "sam.onnx", url: "https://example.test/sam", sha256: "b".repeat(64), sizeBytes: 500, licenseId: "sam" }],
+      licenses: [{ id: "sam", name: "SAM Apache License", spdxId: "Apache-2.0", url: "https://example.test/sam-license", requiresAcceptance: false }],
+    };
+    capabilityPackMocks.listLocalCapabilityPackCatalog.mockResolvedValueOnce([qwen, sam]);
+    capabilityPackMocks.getLocalAiCapabilities.mockResolvedValueOnce([
+      { family: "segmentation", ready: false, installedPackId: null, model: null, installablePackIds: ["sam-pack"] },
+      { family: "captioning", ready: false, installedPackId: null, model: null, installablePackIds: ["qwen-pack"] },
+      { family: "text-replacement", ready: false, installedPackId: null, model: null, installablePackIds: ["qwen-pack"] },
+    ]);
+    let finishInstall!: (value: unknown[]) => void;
+    capabilityPackMocks.installLocalCapabilityPackWithDependencies.mockImplementationOnce(() => new Promise((resolve) => { finishInstall = resolve; }));
+    document.body.insertAdjacentHTML("beforeend", `
+      <div id="ai-local-capabilities-summary"></div>
+      <div id="ai-local-capability-packs-status"></div>
+      <div id="ai-local-capability-packs-list"></div>
+      <div id="ai-provider-local-stable-diffusion-cpp-secret-status"></div>
+      <div id="ai-provider-local-stable-diffusion-cpp-status"></div>
+    `);
+    const { createAiController } = await import("./controller");
+    const settings = getDefaultSettings();
+    settings.ai.providers["local-ai"].backend = "vulkan";
+    const controller = createAiController({
+      getSettings: () => settings,
+      persistSettings: async () => {},
+      showToast: vi.fn(),
+      log: vi.fn(),
+    });
+
+    controller.bind();
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-local-capability-pack-id]")).toHaveLength(2));
+
+    const rows = document.getElementById("ai-local-capability-packs-list")!;
+    expect(rows.textContent).toContain("Qwen VLM");
+    expect(rows.textContent).toContain("SAM segmentation");
+    expect(Array.from(rows.querySelectorAll(".ai-model-task-badges .badge")).map((badge) => badge.textContent)).toEqual([
+      "Captioning",
+      "Text Replacement",
+      "Segmentation",
+    ]);
+    expect(rows.textContent).toContain("1.5 KB including dependencies");
+    expect(rows.textContent).toContain("Pinned SAM ONNX conversion.");
+    expect(rows.querySelector<HTMLAnchorElement>('a[href="https://example.test/sam-license"]')?.textContent).toContain("SAM Apache License");
+    const providerStatus = document.getElementById("ai-provider-local-stable-diffusion-cpp-status")?.textContent;
+    expect(providerStatus).toContain("Generation: setup required");
+    expect(providerStatus).toContain("Inpainting: setup required");
+    expect(providerStatus).toContain("Enhancement: setup required");
+    expect(providerStatus).toContain("Segmentation: setup required");
+    expect(providerStatus).toContain("Captioning: setup required");
+    expect(providerStatus).toContain("Text Replacement: setup required");
+
+    rows.querySelector<HTMLButtonElement>('[data-local-capability-install="sam-pack"]')!.click();
+    await vi.waitFor(() => expect(capabilityPackMocks.installLocalCapabilityPackWithDependencies).toHaveBeenCalled());
+    expect(Array.from(rows.querySelectorAll<HTMLButtonElement>("button")).every((button) => button.disabled)).toBe(true);
+    expect(document.getElementById("ai-local-capability-packs-status")?.textContent).toContain("Installing");
+    eventMocks.listeners.get("local-ai-capability-pack-install-progress")?.({
+      payload: {
+        packId: "qwen-pack",
+        artifactFileName: "qwen.gguf",
+        downloaded: 500,
+        total: 1_000,
+        status: "downloading",
+      },
+    });
+    const qwenProgress = rows.querySelector<HTMLElement>('[data-local-capability-pack-id="qwen-pack"] .progress-bar');
+    expect(qwenProgress?.getAttribute("aria-valuenow")).toBe("50");
+    expect(rows.textContent).toContain("Downloading qwen.gguf · 50%");
+    expect(capabilityPackMocks.installLocalCapabilityPackWithDependencies).toHaveBeenCalledWith(expect.objectContaining({
+      packId: "sam-pack",
+      backend: "vulkan",
+      licenseAccepted: false,
+      catalog: [qwen, sam],
+    }));
+    finishInstall([]);
+    await vi.waitFor(() => expect(document.getElementById("ai-local-capability-packs-status")?.textContent).toContain("complete"));
+    expect(rows.querySelector(".progress-bar")).toBeNull();
   });
 
   it("treats a successful native save as authoritative and updates the status label", async () => {
@@ -305,6 +456,35 @@ describe("AI controller", () => {
       expect(gpt4oOption.textContent).toBe("GPT-4o");
     });
 
+    it("shows discovered OpenAI image models for all OpenAI-supported task families", async () => {
+      const imageModels: DiscoveredModel[] = [
+        { id: "gpt-image-2", displayName: "GPT Image", providerId: "openai-compatible", capabilities: ["generation", "segmentation", "inpainting", "enhancement", "captioning", "text-replacement"] },
+      ];
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:generation", imageModels);
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:segmentation", imageModels);
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:inpainting", imageModels);
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:enhancement", imageModels);
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:captioning", imageModels);
+      modelDiscoveryMocks.modelsForFamily.set("openai-compatible:text-replacement", imageModels);
+
+      await createControllerWithDefaults((settings) => {
+        settings.ai.routing.generation.primaryProviderId = "openai-compatible";
+        settings.ai.routing.segmentation.primaryProviderId = "openai-compatible";
+        settings.ai.routing.inpainting.primaryProviderId = "openai-compatible";
+        settings.ai.routing.enhancement.primaryProviderId = "openai-compatible";
+        settings.ai.routing.captioning.primaryProviderId = "openai-compatible";
+        settings.ai.routing["text-replacement"].primaryProviderId = "openai-compatible";
+      });
+
+      const grid = document.getElementById("ai-routing-grid")!;
+      for (const family of ["generation", "segmentation", "inpainting", "enhancement", "captioning", "text-replacement"] as const) {
+        const select = grid.querySelector<HTMLSelectElement>(
+          `select[data-ai-route-family='${family}'][data-ai-route-field='model']`,
+        )!;
+        expect(Array.from(select.options).map((option) => option.value)).toContain("gpt-image-2");
+      }
+    });
+
     it("preserves current preferred model as a custom option when not in discovered list", async () => {
       await createControllerWithDefaults((s) => {
         s.ai.routing.segmentation.preferredModel = "my-custom-model";
@@ -366,6 +546,102 @@ describe("AI controller", () => {
       const modelSelects = grid.querySelectorAll<HTMLSelectElement>("select[data-ai-route-field='model']");
       // 6 families: segmentation, inpainting, enhancement, generation, captioning, text-replacement
       expect(modelSelects.length).toBe(6);
+    });
+
+    it("offers enabled composite local AI for every task family", async () => {
+      await createControllerWithDefaults((settings) => {
+        settings.ai.providers["local-ai"].enabled = true;
+      });
+      const grid = document.getElementById("ai-routing-grid")!;
+      const generation = grid.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='primary']",
+      )!;
+      const segmentation = grid.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='segmentation'][data-ai-route-field='primary']",
+      )!;
+
+      const localGeneration = Array.from(generation.options).find((option) => option.value === "local-ai");
+      const localSegmentation = Array.from(segmentation.options).find((option) => option.value === "local-ai");
+      expect(localGeneration).toBeDefined();
+      expect(localGeneration?.disabled).toBe(false);
+      expect(localGeneration?.textContent).toBe("Local AI");
+      expect(localSegmentation?.disabled).toBe(false);
+      expect(localSegmentation?.textContent).toBe("Local AI");
+    });
+
+    it("discovers local models after selecting the local route provider", async () => {
+      await createControllerWithDefaults((settings) => {
+        settings.ai.providers["local-ai"].enabled = true;
+      });
+      vi.mocked(modelDiscoveryMocks.service.discoverModels).mockClear();
+      const select = document.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='primary']",
+      )!;
+
+      select.value = "local-ai";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(modelDiscoveryMocks.service.discoverModels).toHaveBeenCalledWith("local-ai");
+    });
+
+    it("resets to Auto when switching to a provider without a remembered model", async () => {
+      await createControllerWithDefaults((settings) => {
+        settings.ai.providers["local-ai"].enabled = true;
+        settings.ai.routing.generation.primaryProviderId = "openai-compatible";
+        settings.ai.routing.generation.preferredModel = "gpt-image-1";
+      });
+      const providerSelect = document.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='primary']",
+      )!;
+
+      providerSelect.value = "local-ai";
+      providerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const modelSelect = document.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='model']",
+      )!;
+      expect(modelSelect.value).toBe("");
+    });
+
+    it("restores the last model selected for a provider", async () => {
+      modelDiscoveryMocks.modelsForFamily.set("local-ai:generation", [{
+        id: "C:/models/z-image.gguf",
+        displayName: "Z-Image (local)",
+        providerId: "local-ai",
+        capabilities: ["generation", "inpainting", "enhancement"],
+      }]);
+      await createControllerWithDefaults((settings) => {
+        settings.ai.providers["local-ai"].enabled = true;
+      });
+
+      const changeProvider = async (providerId: string) => {
+        const select = document.querySelector<HTMLSelectElement>(
+          "select[data-ai-route-family='generation'][data-ai-route-field='primary']",
+        )!;
+        select.value = providerId;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      };
+      await changeProvider("local-ai");
+      const localModel = document.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='model']",
+      )!;
+      localModel.value = "C:/models/z-image.gguf";
+      localModel.dispatchEvent(new Event("change", { bubbles: true }));
+      await Promise.resolve();
+      await changeProvider("openai-compatible");
+      await changeProvider("local-ai");
+
+      expect(document.querySelector<HTMLSelectElement>(
+        "select[data-ai-route-family='generation'][data-ai-route-field='model']",
+      )?.value).toBe("C:/models/z-image.gguf");
     });
 
     it("exposes discoverModels on the controller interface", async () => {

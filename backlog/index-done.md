@@ -9,7 +9,7 @@ These epics are shipped at MVP or baseline level.
 - `D3` -> `backlog/done/epic-d003-selection-and-canvas.md`
 - `D4` -> `backlog/done/epic-d004-adjustments-and-styling.md`
 - `D5` -> `backlog/done/epic-d005-native-desktop-utilities.md`
-- `D6` -> `backlog/done/epic-d006-ai-provider-foundations.md`
+- `D6` -> `backlog/done/epic-d006-ai-provider-foundations.md` - cloud provider routing plus local stable-diffusion.cpp image inference and model downloads
 - `D7` -> `backlog/done/epic-d007-ai-selection-and-masking.md`
 - `D8` -> `backlog/done/epic-d008-ai-repair-and-generation.md`
 - `D9` -> `backlog/done/epic-d009-ai-enhancement-and-style.md`

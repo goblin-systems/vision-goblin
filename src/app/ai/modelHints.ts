@@ -6,17 +6,21 @@ export interface ModelHint {
   displayName?: string;
 }
 
+const OPENAI_IMAGE_MODEL_CAPABILITIES = ["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"] as const;
+
 export const OPENAI_MODEL_HINTS: readonly ModelHint[] = [
   // Image generation models
-  { pattern: /^gpt-image-1/, capabilities: ["generation", "inpainting", "enhancement"], displayName: "GPT Image 1" },
-  { pattern: /^dall-e-3/, capabilities: ["generation"], displayName: "DALL-E 3" },
-  { pattern: /^dall-e-2/, capabilities: ["generation"], displayName: "DALL-E 2" },
+  { pattern: /^gpt-image-1$/, capabilities: OPENAI_IMAGE_MODEL_CAPABILITIES, displayName: "GPT Image 1" },
+  { pattern: /^gpt-image-/, capabilities: OPENAI_IMAGE_MODEL_CAPABILITIES, displayName: "GPT Image" },
+  { pattern: /^chatgpt-image-latest$/, capabilities: OPENAI_IMAGE_MODEL_CAPABILITIES, displayName: "ChatGPT Image" },
+  { pattern: /^dall-e-3/, capabilities: OPENAI_IMAGE_MODEL_CAPABILITIES, displayName: "DALL-E 3" },
+  { pattern: /^dall-e-2/, capabilities: OPENAI_IMAGE_MODEL_CAPABILITIES, displayName: "DALL-E 2" },
 
-  // Vision + text models (can do captioning and segmentation)
-  { pattern: /^gpt-4o/, capabilities: ["captioning", "segmentation", "inpainting", "enhancement"], displayName: "GPT-4o" },
-  { pattern: /^gpt-4\.1/, capabilities: ["captioning", "segmentation"], displayName: "GPT-4.1" },
-  { pattern: /^gpt-4-turbo/, capabilities: ["captioning", "segmentation"] },
-  { pattern: /^gpt-4-vision/, capabilities: ["captioning", "segmentation"] },
+  // Text/vision chat models are intentionally excluded from image-tool model selection.
+  { pattern: /^gpt-4o(?!.*(?:audio|realtime|transcribe|tts))/, capabilities: [], displayName: "GPT-4o" },
+  { pattern: /^gpt-4\.1/, capabilities: [], displayName: "GPT-4.1" },
+  { pattern: /^gpt-4-turbo/, capabilities: [] },
+  { pattern: /^gpt-4-vision/, capabilities: [] },
 
   // Text-only models (no image capabilities relevant to us)
   { pattern: /^gpt-3\.5/, capabilities: [] },

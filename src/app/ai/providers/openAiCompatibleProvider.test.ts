@@ -8,6 +8,7 @@ import type {
   AiInpaintingTask,
   AiMaskAsset,
   AiSegmentationTask,
+  AiTextReplacementTask,
 } from "../types";
 
 type MockFetchFn = (input: string, init?: RequestInit) => Promise<{
@@ -42,12 +43,12 @@ const TEST_ENDPOINT = "https://example.test/v1";
 describe("OpenAI compatible provider", () => {
   // ─── Supported families ──────────────────────────────────────────────
 
-  it("supportedFamilies includes all 5 families", () => {
+  it("supportedFamilies includes all 6 families", () => {
     const provider = createOpenAiCompatibleProvider({ endpoint: TEST_ENDPOINT });
     expect([...provider.supportedFamilies]).toEqual(
-      expect.arrayContaining(["segmentation", "inpainting", "enhancement", "generation", "captioning"]),
+      expect.arrayContaining(["segmentation", "inpainting", "enhancement", "generation", "captioning", "text-replacement"]),
     );
-    expect(provider.supportedFamilies).toHaveLength(5);
+    expect(provider.supportedFamilies).toHaveLength(6);
   });
 
   // ─── Generation (regression) ─────────────────────────────────────────
@@ -633,6 +634,85 @@ describe("OpenAI compatible provider", () => {
       `${TEST_ENDPOINT}/responses`,
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  // ─── Text Replacement ────────────────────────────────────────────────
+
+  describe("text-replacement", () => {
+    function makeTextReplacementTask(): AiTextReplacementTask {
+      return {
+        id: "text-replace-1",
+        family: "text-replacement",
+        prompt: "Return structured JSON for editable text replacement.",
+        input: {
+          image: makeImageAsset("data:image/png;base64,SOURCE"),
+          mask: makeMaskAsset("data:image/png;base64,MASK"),
+        },
+      };
+    }
+
+    it("uses /responses with image and mask inputs and returns a json artifact", async () => {
+      const jsonPayload = '{"schemaVersion":"f4.2/v1","blocks":[]}';
+      const fetchMock = mockFetch({
+        ok: true,
+        status: 200,
+        body: {
+          id: "resp_text_replace_1",
+          model: "gpt-image-1",
+          output_text: `Here is the JSON:\n\n\`\`\`json\n${jsonPayload}\n\`\`\``,
+          usage: { input_tokens: 30, output_tokens: 12, total_tokens: 42 },
+        },
+      });
+      const provider = createOpenAiCompatibleProvider({
+        endpoint: TEST_ENDPOINT,
+        fetch: fetchMock,
+        modelByFamily: { "text-replacement": "gpt-image-1" },
+      });
+
+      const result = await provider.execute({ task: makeTextReplacementTask() });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error("Expected success");
+      expect(result.model).toBe("gpt-image-1");
+      expect(result.artifacts[0]).toEqual({
+        kind: "json",
+        role: "text-reconstruction",
+        mimeType: "application/json",
+        text: jsonPayload,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        `${TEST_ENDPOINT}/responses`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      const body = parseFetchBody(fetchMock);
+      expect(body.model).toBe("gpt-image-1");
+      expect(body.input).toEqual([
+        {
+          role: "user",
+          content: [
+            { type: "input_text", text: "Return structured JSON for editable text replacement." },
+            { type: "input_image", image_url: "data:image/png;base64,SOURCE" },
+            { type: "input_image", image_url: "data:image/png;base64,MASK" },
+          ],
+        },
+      ]);
+    });
+
+    it("returns failure when response text contains no valid JSON", async () => {
+      const fetchMock = mockFetch({
+        ok: true,
+        status: 200,
+        body: { id: "resp_bad_json", model: "gpt-image-1", output_text: "No JSON here." },
+      });
+      const provider = createOpenAiCompatibleProvider({ endpoint: TEST_ENDPOINT, fetch: fetchMock });
+
+      const result = await provider.execute({ task: makeTextReplacementTask(), preferredModel: "gpt-image-1" });
+
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error("Expected failure");
+      expect(result.error.code).toBe("invalid_response");
+      expect(result.error.message).toContain("valid JSON");
+    });
   });
 
   // ─── Segmentation ────────────────────────────────────────────────────

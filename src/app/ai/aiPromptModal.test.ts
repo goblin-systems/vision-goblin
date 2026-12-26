@@ -53,6 +53,8 @@ import {
   aiPromptRemoveBackgroundWithInputScope,
   aiPromptThumbnail,
   aiPromptThumbnailWithInputScope,
+  aiPromptCaptionOptions,
+  aiPromptCaptionResult,
 } from "./aiPromptModal";
 
 /* ---------- helpers ---------- */
@@ -168,6 +170,44 @@ describe("aiPromptTextWithInputScope", () => {
     await expect(promise).resolves.toEqual({
       prompt: "hello world",
       inputScope: "selected-layers",
+    });
+  });
+
+  it("shows a default-on selection mask option when requested", async () => {
+    const promise = aiPromptTextWithInputScope("Title", "Enter something", "hello world", {
+      selectionMaskOption: { visible: true, defaultChecked: true },
+    });
+    await tick();
+
+    const backdrop = document.querySelector<HTMLElement>(".modal-backdrop")!;
+    const checkbox = backdrop.querySelector<HTMLInputElement>("input[type='checkbox']")!;
+    expect(checkbox.checked).toBe(true);
+
+    backdrop.querySelector<HTMLButtonElement>(".modal-btn-accept")!.click();
+
+    await expect(promise).resolves.toEqual({
+      prompt: "hello world",
+      inputScope: "selected-layers",
+      sendSelectionMask: true,
+    });
+  });
+
+  it("returns false when the selection mask option is unticked", async () => {
+    const promise = aiPromptTextWithInputScope("Title", "Enter something", "hello world", {
+      selectionMaskOption: { visible: true, defaultChecked: true },
+    });
+    await tick();
+
+    const backdrop = document.querySelector<HTMLElement>(".modal-backdrop")!;
+    const checkbox = backdrop.querySelector<HTMLInputElement>("input[type='checkbox']")!;
+    checkbox.checked = false;
+
+    backdrop.querySelector<HTMLButtonElement>(".modal-btn-accept")!.click();
+
+    await expect(promise).resolves.toEqual({
+      prompt: "hello world",
+      inputScope: "selected-layers",
+      sendSelectionMask: false,
     });
   });
 });
@@ -917,6 +957,37 @@ describe("aiPromptThumbnailWithInputScope", () => {
       prompt: "a vibrant colorful thumbnail",
       inputScope: "selected-layers",
     });
+  });
+});
+
+describe("AI caption modals", () => {
+  it("collects input scope and caption detail in one modal", async () => {
+    const promise = aiPromptCaptionOptions();
+    await tick();
+
+    const selects = document.querySelectorAll<HTMLSelectElement>(".modal-backdrop select");
+    selects[0].value = "selected-layers";
+    selects[1].value = "brief";
+    document.querySelector<HTMLButtonElement>(".modal-btn-accept")!.click();
+
+    await expect(promise).resolves.toEqual({ inputScope: "selected-layers", detail: "brief" });
+  });
+
+  it("shows an editable caption and copies the edited value", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const promise = aiPromptCaptionResult("A small red boat.");
+    await tick();
+
+    const textarea = document.querySelector<HTMLTextAreaElement>(".modal-backdrop textarea")!;
+    expect(textarea.value).toBe("A small red boat.");
+    textarea.value = "An edited caption.";
+    document.querySelector<HTMLButtonElement>("[data-caption-copy]")!.click();
+    await tick();
+
+    expect(writeText).toHaveBeenCalledWith("An edited caption.");
+    document.querySelector<HTMLButtonElement>(".modal-btn-accept")!.click();
+    await expect(promise).resolves.toEqual({ text: "An edited caption." });
   });
 });
 

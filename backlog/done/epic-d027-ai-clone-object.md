@@ -2,14 +2,14 @@
 
 - Canonical IDs: `D27`
 - Status: shipped
-- Summary or outcome: guide-driven Gemini object cloning now ships with one source guide and one-or-more destination areas on the shared floating mask-session foundation.
+- Summary or outcome: guide-driven object cloning now ships with one source guide, one-or-more destination areas, and provider-agnostic inpainting routing on the shared floating mask-session foundation.
 
 ## Shipped scope
 
 - Added `AI: Clone Object` as an app command and AI menu action.
 - Reused the floating guide session with clone-specific copy: red marks the source object and black marks one or more destination regions.
 - Supports multi-destination cloning in one pass, while filtering tiny destination specks before task construction.
-- Builds Gemini inpainting tasks with `clone-object` guide semantics and targeted controller/session/command coverage.
+- Builds provider-routed inpainting tasks with `clone-object` guide semantics and targeted controller/session/command coverage.
 
 ## Acceptance Criteria
 

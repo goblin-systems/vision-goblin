@@ -26,6 +26,7 @@ describe("workspaceShellController helpers", () => {
     expect(state.zoomReadout).toBe("100%");
     expect(state.navDisabled["save-project-nav"]).toBe(true);
     expect(state.navDisabled["warp-nav"]).toBe(true);
+    expect(state.navDisabled["ai-describe-image-nav"]).toBe(true);
   });
 
   it("builds document shell state from active layer and selection counts", () => {
@@ -56,6 +57,7 @@ describe("workspaceShellController helpers", () => {
     expect(state.navDisabled["ai-healing-nav"]).toBe(false);
     expect(state.navDisabled["ai-relight-nav"]).toBe(false);
     expect(state.navDisabled["ai-replace-raster-text-nav"]).toBe(false);
+    expect(state.navDisabled["ai-describe-image-nav"]).toBe(false);
     expect(state.undoDisabled).toBe(false);
     expect(state.redoDisabled).toBe(false);
   });
